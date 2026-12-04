@@ -1,0 +1,15 @@
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  # The name IS the driver name and must match internal/csi.DriverName.
+  # kubelet keys the plugin registration on it.
+  name: localvolume.k8s.maxf.dev
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+spec:
+  attachRequired: {{ .Values.csiDriver.attachRequired }}
+  podInfoOnMount: {{ .Values.csiDriver.podInfoOnMount }}
+  storageCapacity: {{ .Values.csiDriver.storageCapacity }}
+  fsGroupPolicy: {{ .Values.csiDriver.fsGroupPolicy }}
+  volumeLifecycleModes:
+    {{- toYaml .Values.csiDriver.volumeLifecycleModes | nindent 4 }}

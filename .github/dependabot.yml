@@ -1,0 +1,29 @@
+# The commit prefix is load-bearing rather than cosmetic. release-please
+# buckets the changelog by Conventional Commit type, and `chore` is not a
+# version-bumping type -- so `chore(deps)` both keeps dependency bumps out
+# of the Features and Fixes sections and stops a routine bump from cutting
+# a release on its own.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      # Kubernetes libraries move in lockstep: k8s.io/api, client-go,
+      # apimachinery and controller-runtime released separately would
+      # produce four PRs that each fail to compile without the others.
+      kubernetes:
+        patterns:
+          - "k8s.io/*"
+          - "sigs.k8s.io/controller-runtime"
+          - "sigs.k8s.io/controller-tools"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)

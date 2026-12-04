@@ -1,0 +1,187 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+rules:
+  # Every verb below the "this driver's own needs" block is reconciled, verb for verb,
+  # against the upstream rbac.yaml of external-provisioner and external-resizer at the
+  # tags values.yaml pins. Re-reconcile before bumping either tag.
+  # --- this driver's own needs ---
+  # "update" also removes the node-cleanup finalizer, in internal/controller/reaper and
+  # internal/controller/legacygc; narrowing this rule breaks both.
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # "patch" on the status subresource has two consumers: internal/controller/retained
+  # marks status.retainedAt, and internal/controller/reaper marks status.phase and
+  # status.orphanedAt.
+  # "patch", not "update", because both are field-scoped merge patches — a full-object
+  # update would contend with the node agent, which owns every other field.
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes/status"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumepools", "localvolumenodes"]
+    verbs: ["get", "list", "watch"]
+  # "patch" on nodes has one consumer: internal/controller/exhaustion, which writes the
+  # out-of-space taint and the scale-down-disabled annotation in one optimistic-locked merge
+  # patch. The node agent's own role deliberately has no mutating verb on nodes.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["patch"]
+  # The overcommit annotation is read from the PVC directly, because PVCs are kept out
+  # of the informer cache on purpose.
+  #
+  # `patch` is ours, not external-provisioner's: GrowToActual raises a tenant PVC's
+  # request, as a merge patch rather than the granted `update`, which would write back
+  # every field it read and could clobber a concurrent tenant edit.
+  #
+  # `create` and `delete` are the largest grant this chart requests — they make the
+  # controller able to delete any PVC in the cluster — and the Tier 3 swap needs both,
+  # since PVC.spec.volumeName is immutable and cannot be repointed at the replacement.
+  #
+  # Do NOT narrow this rule to what external-provisioner alone needs.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The caBundle reconciler. list and watch CANNOT be restricted by resourceNames — the
+  # authorizer does not evaluate them for list-like verbs — so the CACHE is what narrows
+  # the watch to one object. get and update are restricted, and are exactly what the
+  # reconciler does; it never calls Patch.
+  #
+  # Left unconditional on webhook.enabled: the trade is one inert rule of standing
+  # privilege on one named object against a template gate and a reader who then has to
+  # work out which of two RBAC shapes an install has.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingwebhookconfigurations"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingwebhookconfigurations"]
+    resourceNames: [{{ include "local-volume-csi.fullname" . | quote }}]
+    verbs: ["get", "update"]
+  # The DELETE guard reads the backing PV uncached; the external-provisioner block below
+  # already grants that, noted so a reconciliation does not remove a rule this driver
+  # now depends on.
+  #
+  # `update` is NOT upstream's — the adoption reconciler stamps adopted-at on the PV,
+  # and legacy GC stamps legacy-collecting-at. `delete` is upstream's, but legacy GC
+  # depends on it too, and no rule was added for either.
+  # --- external-provisioner ---
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "delete", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list", "watch", "create", "update", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csinodes"]
+    verbs: ["get", "list", "watch"]
+  # attachRequired is false so nothing creates these, but the
+  # provisioner lists them at startup regardless.
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattachments"]
+    verbs: ["get", "list", "watch"]
+  # DELIBERATELY ABSENT: upstream external-provisioner also grants get,list on
+  # volumesnapshots and volumesnapshotcontents, for resolving a PVC's snapshot
+  # dataSource. This driver advertises no CREATE_DELETE_SNAPSHOT capability.
+  #
+  # Withholding it is the third line of defence, not the first: the sidecar rejects a
+  # snapshot dataSource on the missing capability before resolving it, and CreateVolume
+  # refuses a non-nil volume_content_source outright. Do NOT add these rules to
+  # "reconcile to match upstream" without first implementing that source.
+  # --- external-resizer ---
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["patch"]
+  # get, list and watch are external-resizer's own upstream need. The Tier 3 swap and
+  # its burn-down gauge both List Pods through the same three verbs, and no rule was
+  # added for either — so narrowing this block to what external-resizer alone needs
+  # would break both silently.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "local-volume-csi.fullname" . }}-controller
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+rules:
+  # Three independent elections live here: controller-runtime's manager
+  # election and one each for external-provisioner and
+  # external-resizer.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+  # --enable-capacity writes these; the ownerref walk reads the pod and
+  # its ReplicaSet to find the owning Deployment.
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["csistoragecapacities"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get"]
+  # The self-signed certificate bootstrap. create cannot be restricted by resourceNames
+  # (the object does not exist yet); the rest are.
+  #
+  # No list/watch: EnsureCertSecret reads and writes through a direct, non-caching
+  # client built before mgr.Start(), so no informer is ever started for Secrets. No
+  # patch either — it creates the Secret or rewrites it with Update.
+  #
+  # Also left unconditional on webhook.enabled, for the same trade as the rules above.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ printf "%s-webhook-cert" (include "local-volume-csi.fullname" .) | quote }}]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "local-volume-csi.fullname" . }}-controller
+    namespace: {{ .Release.Namespace }}

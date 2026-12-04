@@ -1,0 +1,150 @@
+{{/*
+The agent reaches the host's filesystems through ONE mount of / at
+/host, with propagation from the host, and resolves every
+LocalVolumePool and LocalVolume path under it (--host-root). That is
+what lets a pool be created at any path, before or after install,
+without this chart knowing it: there is no per-pool hostPath to keep in
+step, and no render-time check that could only ever see the chart's own
+pool. A pool path that does not exist on a node is the agent's to
+report, as Ready: False / PoolPathMissing on that node's
+LocalVolumeNode.
+*/}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-node
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: node
+spec:
+  selector:
+    matchLabels:
+      {{- include "local-volume-csi.nodeSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "local-volume-csi.labels" . | nindent 8 }}
+        app.kubernetes.io/component: node
+    spec:
+      serviceAccountName: {{ include "local-volume-csi.fullname" . }}-node
+      priorityClassName: {{ .Values.node.priorityClassName }}
+      tolerations:
+        {{- toYaml .Values.node.tolerations | nindent 8 }}
+      # A DaemonSet runs everywhere unless told otherwise. An agent on a node that no
+      # pool selects serves nothing and says so, so narrowing this is optional: it
+      # saves a pod per node that will never host volumes, nothing more.
+      {{- with .Values.node.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.node.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: node-agent
+          image: "{{ .Values.images.nodeAgent.repository }}:{{ .Values.images.nodeAgent.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.images.nodeAgent.pullPolicy }}
+          # mount(2), chown(2) and quotactl(2) all need CAP_SYS_ADMIN,
+          # and the bind mounts must propagate out to kubelet.
+          securityContext:
+            privileged: true
+          args:
+            - --csi-endpoint=unix:///csi/csi.sock
+            - --projects-path={{ .Values.node.projectsPath }}
+            - --projid-path={{ .Values.node.projidPath }}
+            # Where the host-root volume below is mounted. The two must agree, and
+            # test/deploy asserts that they do.
+            - --host-root=/host
+            {{- with .Values.node.resyncPeriod }}
+            - --resync-period={{ . }}
+            {{- end }}
+            {{- with .Values.node.volumeResyncPeriod }}
+            - --volume-resync-period={{ . }}
+            {{- end }}
+            - --metrics-bind-address=:{{ .Values.node.metricsPort }}
+            - --health-probe-bind-address=:{{ .Values.node.probePort }}
+          env:
+            # cmd/node-agent reads $NODE_NAME and refuses to start without it.
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.node.metricsPort }}
+            - name: healthz
+              containerPort: {{ .Values.node.probePort }}
+          # Liveness is healthz.Ping and NOTHING else: a node that cannot serve
+          # volumes must stay ALIVE and refuse --
+          # a dead plugin cannot explain itself.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          # Readiness IS the pool verdict, so a misconfigured node shows
+          # 0/1 Running rather than crash-looping -- the CSI
+          # Probe RPC served on the same socket reports this identical
+          # condition.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: kubelet-dir
+              mountPath: {{ .Values.node.kubeletDir }}
+              # Without this the bind mount stays inside the agent's
+              # mount namespace: NodePublishVolume reports success and
+              # the workload sees an empty directory.
+              mountPropagation: Bidirectional
+            # The host's root filesystem: every pool and volume path is
+            # resolved under it (--host-root above), and the projection
+            # files live under it at /host/etc. HostToContainer, so a
+            # filesystem mounted on the node after this pod started is
+            # visible without a restart; the bind mounts the agent makes
+            # go into kubelet-dir, which is Bidirectional, so nothing
+            # needs to propagate outward from here.
+            - name: host-root
+              mountPath: /host
+              mountPropagation: HostToContainer
+          {{- with .Values.node.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        - name: csi-node-driver-registrar
+          image: "{{ .Values.sidecars.nodeDriverRegistrar.repository }}:{{ .Values.sidecars.nodeDriverRegistrar.tag }}"
+          args:
+            - --csi-address=/csi/csi.sock
+            # The path kubelet will use, which is the HOST path, not
+            # the path inside this container.
+            - --kubelet-registration-path={{ .Values.node.kubeletDir }}/plugins/localvolume.k8s.maxf.dev/csi.sock
+            - --v=2
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+      volumes:
+        - name: plugin-dir
+          hostPath:
+            path: {{ .Values.node.kubeletDir }}/plugins/localvolume.k8s.maxf.dev
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: {{ .Values.node.kubeletDir }}/plugins_registry
+            type: Directory
+        - name: kubelet-dir
+          hostPath:
+            path: {{ .Values.node.kubeletDir }}
+            type: Directory
+        - name: host-root
+          hostPath:
+            path: /
+            type: Directory

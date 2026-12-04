@@ -1,0 +1,652 @@
+---
+# Source: local-volume-csi/templates/controller-pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: local-volume-csi-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+spec:
+  # Two replicas without this is not the design: a drain can take both
+  # at once, and "failover in seconds" becomes an outage.
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: local-volume-csi
+      app.kubernetes.io/component: controller
+---
+# Source: local-volume-csi/templates/controller-rbac.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: local-volume-csi-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+---
+# Source: local-volume-csi/templates/node-rbac.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: local-volume-csi-node
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+---
+# Source: local-volume-csi/templates/storageclass.yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: local-path
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+provisioner: localvolume.k8s.maxf.dev
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+# The hard guarantee -- a pod lands on the node holding its volume --
+# depends on binding waiting for a scheduled consumer, so CreateVolume
+# learns the node from the CO's topology rather than choosing one.
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  pool: default
+---
+# Source: local-volume-csi/templates/controller-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: local-volume-csi-controller
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+rules:
+  # Every verb below the "this driver's own needs" block is reconciled, verb for verb,
+  # against the upstream rbac.yaml of external-provisioner and external-resizer at the
+  # tags values.yaml pins. Re-reconcile before bumping either tag.
+  # --- this driver's own needs ---
+  # "update" also removes the node-cleanup finalizer, in internal/controller/reaper and
+  # internal/controller/legacygc; narrowing this rule breaks both.
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # "patch" on the status subresource has two consumers: internal/controller/retained
+  # marks status.retainedAt, and internal/controller/reaper marks status.phase and
+  # status.orphanedAt.
+  # "patch", not "update", because both are field-scoped merge patches — a full-object
+  # update would contend with the node agent, which owns every other field.
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes/status"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumepools", "localvolumenodes"]
+    verbs: ["get", "list", "watch"]
+  # "patch" on nodes has one consumer: internal/controller/exhaustion, which writes the
+  # out-of-space taint and the scale-down-disabled annotation in one optimistic-locked merge
+  # patch. The node agent's own role deliberately has no mutating verb on nodes.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["patch"]
+  # The overcommit annotation is read from the PVC directly, because PVCs are kept out
+  # of the informer cache on purpose.
+  #
+  # `patch` is ours, not external-provisioner's: GrowToActual raises a tenant PVC's
+  # request, as a merge patch rather than the granted `update`, which would write back
+  # every field it read and could clobber a concurrent tenant edit.
+  #
+  # `create` and `delete` are the largest grant this chart requests — they make the
+  # controller able to delete any PVC in the cluster — and the Tier 3 swap needs both,
+  # since PVC.spec.volumeName is immutable and cannot be repointed at the replacement.
+  #
+  # Do NOT narrow this rule to what external-provisioner alone needs.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The caBundle reconciler. list and watch CANNOT be restricted by resourceNames — the
+  # authorizer does not evaluate them for list-like verbs — so the CACHE is what narrows
+  # the watch to one object. get and update are restricted, and are exactly what the
+  # reconciler does; it never calls Patch.
+  #
+  # Left unconditional on webhook.enabled: the trade is one inert rule of standing
+  # privilege on one named object against a template gate and a reader who then has to
+  # work out which of two RBAC shapes an install has.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingwebhookconfigurations"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingwebhookconfigurations"]
+    resourceNames: ["local-volume-csi"]
+    verbs: ["get", "update"]
+  # The DELETE guard reads the backing PV uncached; the external-provisioner block below
+  # already grants that, noted so a reconciliation does not remove a rule this driver
+  # now depends on.
+  #
+  # `update` is NOT upstream's — the adoption reconciler stamps adopted-at on the PV,
+  # and legacy GC stamps legacy-collecting-at. `delete` is upstream's, but legacy GC
+  # depends on it too, and no rule was added for either.
+  # --- external-provisioner ---
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "delete", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list", "watch", "create", "update", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csinodes"]
+    verbs: ["get", "list", "watch"]
+  # attachRequired is false so nothing creates these, but the
+  # provisioner lists them at startup regardless.
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattachments"]
+    verbs: ["get", "list", "watch"]
+  # DELIBERATELY ABSENT: upstream external-provisioner also grants get,list on
+  # volumesnapshots and volumesnapshotcontents, for resolving a PVC's snapshot
+  # dataSource. This driver advertises no CREATE_DELETE_SNAPSHOT capability.
+  #
+  # Withholding it is the third line of defence, not the first: the sidecar rejects a
+  # snapshot dataSource on the missing capability before resolving it, and CreateVolume
+  # refuses a non-nil volume_content_source outright. Do NOT add these rules to
+  # "reconcile to match upstream" without first implementing that source.
+  # --- external-resizer ---
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["patch"]
+  # get, list and watch are external-resizer's own upstream need. The Tier 3 swap and
+  # its burn-down gauge both List Pods through the same three verbs, and no rule was
+  # added for either — so narrowing this block to what external-resizer alone needs
+  # would break both silently.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+# Source: local-volume-csi/templates/node-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: local-volume-csi-node
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+rules:
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumenodes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumenodes/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumepools"]
+    verbs: ["get", "list", "watch"]
+  # READ ONLY, deliberately: tainting is the controller's job, so
+  # cluster-wide node-mutation capability is held by ONE central
+  # ServiceAccount rather than by a pod on every node. Adding patch
+  # here would never fail anything, which is why it has a test.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+# Source: local-volume-csi/templates/controller-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: local-volume-csi-controller
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: local-volume-csi-controller
+subjects:
+  - kind: ServiceAccount
+    name: local-volume-csi-controller
+    namespace: kube-system
+---
+# Source: local-volume-csi/templates/node-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: local-volume-csi-node
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: local-volume-csi-node
+subjects:
+  - kind: ServiceAccount
+    name: local-volume-csi-node
+    namespace: kube-system
+---
+# Source: local-volume-csi/templates/controller-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: local-volume-csi-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+rules:
+  # Three independent elections live here: controller-runtime's manager
+  # election and one each for external-provisioner and
+  # external-resizer.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+  # --enable-capacity writes these; the ownerref walk reads the pod and
+  # its ReplicaSet to find the owning Deployment.
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["csistoragecapacities"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get"]
+  # The self-signed certificate bootstrap. create cannot be restricted by resourceNames
+  # (the object does not exist yet); the rest are.
+  #
+  # No list/watch: EnsureCertSecret reads and writes through a direct, non-caching
+  # client built before mgr.Start(), so no informer is ever started for Secrets. No
+  # patch either — it creates the Secret or rewrites it with Update.
+  #
+  # Also left unconditional on webhook.enabled, for the same trade as the rules above.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["local-volume-csi-webhook-cert"]
+    verbs: ["get", "update"]
+---
+# Source: local-volume-csi/templates/controller-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: local-volume-csi-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: local-volume-csi-controller
+subjects:
+  - kind: ServiceAccount
+    name: local-volume-csi-controller
+    namespace: kube-system
+---
+# Source: local-volume-csi/templates/node-daemonset.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: local-volume-csi-node
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/component: node
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: local-volume-csi
+      app.kubernetes.io/component: node
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: local-volume-csi
+        app.kubernetes.io/instance: local-volume-csi
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/version: "0.1.0"
+        app.kubernetes.io/component: node
+    spec:
+      serviceAccountName: local-volume-csi-node
+      priorityClassName: system-node-critical
+      tolerations:
+        - key: localvolume.k8s.maxf.dev/out-of-space
+          operator: Exists
+        - effect: NoSchedule
+          key: node.kubernetes.io/disk-pressure
+          operator: Exists
+      # A DaemonSet runs everywhere unless told otherwise. An agent on a node that no
+      # pool selects serves nothing and says so, so narrowing this is optional: it
+      # saves a pod per node that will never host volumes, nothing more.
+      containers:
+        - name: node-agent
+          image: "ghcr.io/uubk/local-volume-csi/node-agent:0.1.0"
+          imagePullPolicy: IfNotPresent
+          # mount(2), chown(2) and quotactl(2) all need CAP_SYS_ADMIN,
+          # and the bind mounts must propagate out to kubelet.
+          securityContext:
+            privileged: true
+          args:
+            - --csi-endpoint=unix:///csi/csi.sock
+            - --projects-path=/host/etc/projects
+            - --projid-path=/host/etc/projid
+            # Where the host-root volume below is mounted. The two must agree, and
+            # test/deploy asserts that they do.
+            - --host-root=/host
+            - --metrics-bind-address=:8080
+            - --health-probe-bind-address=:8081
+          env:
+            # cmd/node-agent reads $NODE_NAME and refuses to start without it.
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: metrics
+              containerPort: 8080
+            - name: healthz
+              containerPort: 8081
+          # Liveness is healthz.Ping and NOTHING else: a node that cannot serve
+          # volumes must stay ALIVE and refuse --
+          # a dead plugin cannot explain itself.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          # Readiness IS the pool verdict, so a misconfigured node shows
+          # 0/1 Running rather than crash-looping -- the CSI
+          # Probe RPC served on the same socket reports this identical
+          # condition.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: kubelet-dir
+              mountPath: /var/lib/kubelet
+              # Without this the bind mount stays inside the agent's
+              # mount namespace: NodePublishVolume reports success and
+              # the workload sees an empty directory.
+              mountPropagation: Bidirectional
+            # The host's root filesystem: every pool and volume path is
+            # resolved under it (--host-root above), and the projection
+            # files live under it at /host/etc. HostToContainer, so a
+            # filesystem mounted on the node after this pod started is
+            # visible without a restart; the bind mounts the agent makes
+            # go into kubelet-dir, which is Bidirectional, so nothing
+            # needs to propagate outward from here.
+            - name: host-root
+              mountPath: /host
+              mountPropagation: HostToContainer
+        - name: csi-node-driver-registrar
+          image: "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1"
+          args:
+            - --csi-address=/csi/csi.sock
+            # The path kubelet will use, which is the HOST path, not
+            # the path inside this container.
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/localvolume.k8s.maxf.dev/csi.sock
+            - --v=2
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+      volumes:
+        - name: plugin-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins/localvolume.k8s.maxf.dev
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory
+        - name: kubelet-dir
+          hostPath:
+            path: /var/lib/kubelet
+            type: Directory
+        - name: host-root
+          hostPath:
+            path: /
+            type: Directory
+---
+# Source: local-volume-csi/templates/controller-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: local-volume-csi-controller
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/component: controller
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: local-volume-csi
+      app.kubernetes.io/component: controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: local-volume-csi
+        app.kubernetes.io/instance: local-volume-csi
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/version: "0.1.0"
+        app.kubernetes.io/component: controller
+    spec:
+      serviceAccountName: local-volume-csi-controller
+      priorityClassName: system-cluster-critical
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # Spread across nodes so the PodDisruptionBudget can actually be
+      # honoured; on a single-node cluster this stays a preference and
+      # both replicas co-locate.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: local-volume-csi
+                    app.kubernetes.io/component: controller
+      containers:
+        - name: controller
+          image: "ghcr.io/uubk/local-volume-csi/controller:0.1.0"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --csi-endpoint=unix:///csi/csi.sock
+            - --leader-election=true
+            - --metrics-bind-address=:8080
+            - --health-probe-bind-address=:8081
+            # Rendered UNCONDITIONALLY, unlike every other --webhook-* flag below: the
+            # binary defaults --webhook-enabled to true, so an operator setting
+            # webhook.enabled=false needs this flag present to turn off the requirement
+            # for the other three. Gating it on the same value reproduces the bug it fixes.
+            - --webhook-enabled=false
+          ports:
+            - name: metrics
+              containerPort: 8080
+            - name: healthz
+              containerPort: 8081
+          # Liveness is the manager's healthz.Ping — "the process is alive" and nothing
+          # more. Deliberately NOT the CSI Probe RPC, which reports FailedPrecondition
+          # until the informer caches sync, and restarting resets the sync it waits for.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          # Readiness IS the cache-sync verdict and, with the webhook on, that the
+          # apiserver trusts this replica's certificate through the injected caBundle:
+          # a replica the apiserver cannot call must not be in the endpoints. Gating
+          # traffic is what that calls for, not killing the process.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            # 5s rather than the default 1s: the gate's read of the webhook
+            # configuration is UNCACHED, so it costs an apiserver round trip
+            # every 10s and a loaded apiserver can take longer than a second.
+            # Keep it ABOVE the gate's own 3s read budget (DefaultReadTimeout in
+            # internal/controller/webhook/readiness.go): the budget is what makes
+            # a slow read fail in time for the latched verdict to answer here,
+            # and below 3s this probe expires first and drops a healthy replica.
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+        - name: csi-provisioner
+          image: "registry.k8s.io/sig-storage/csi-provisioner:v6.4.1"
+          args:
+            - --csi-address=/csi/csi.sock
+            - --leader-election=true
+            - --leader-election-namespace=kube-system
+            - --extra-create-metadata=true
+            - --enable-capacity=true
+            - --capacity-ownerref-level=2
+            # This driver has no snapshots. The sweep needs access to VolumeSnapshots,
+            # which the role withholds, and would fail on a cluster that has them.
+            - --snapshot-orphan-sweep-interval=0
+            - --v=2
+          env:
+            # --enable-capacity needs to find its own Deployment to own
+            # the CSIStorageCapacity objects it writes.
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 5m
+              memory: 32Mi
+        - name: csi-resizer
+          image: "registry.k8s.io/sig-storage/csi-resizer:v2.3.1"
+          args:
+            - --csi-address=/csi/csi.sock
+            - --leader-election=true
+            - --leader-election-namespace=kube-system
+            - --v=2
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 5m
+              memory: 32Mi
+      volumes:
+        # The socket never leaves the pod: each replica's sidecars talk
+        # to that replica's own controller, and they elect
+        # independently of the manager's election.
+        - name: socket-dir
+          emptyDir: {}
+      # The controller tolerates its OWN taint unconditionally. Under NoExecute on the
+      # node it runs on, the taint manager would otherwise delete the pod that set the
+      # taint, its replacement would pend behind it, and nothing could ever remove it.
+      # Not a value: an operator who removed it would recreate the deadlock.
+      tolerations:
+        - key: localvolume.k8s.maxf.dev/out-of-space
+          operator: Exists
+---
+# Source: local-volume-csi/templates/csidriver.yaml
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  # The name IS the driver name and must match internal/csi.DriverName.
+  # kubelet keys the plugin registration on it.
+  name: localvolume.k8s.maxf.dev
+  labels:
+    app.kubernetes.io/name: local-volume-csi
+    app.kubernetes.io/instance: local-volume-csi
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+spec:
+  attachRequired: false
+  podInfoOnMount: true
+  storageCapacity: true
+  fsGroupPolicy: File
+  volumeLifecycleModes:
+    - Persistent

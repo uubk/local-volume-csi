@@ -1,0 +1,198 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  replicas: {{ .Values.controller.replicas }}
+  selector:
+    matchLabels:
+      {{- include "local-volume-csi.controllerSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "local-volume-csi.labels" . | nindent 8 }}
+        app.kubernetes.io/component: controller
+    spec:
+      serviceAccountName: {{ include "local-volume-csi.fullname" . }}-controller
+      {{- with .Values.controller.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.controller.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Spread across nodes so the PodDisruptionBudget can actually be
+      # honoured; on a single-node cluster this stays a preference and
+      # both replicas co-locate.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "local-volume-csi.controllerSelectorLabels" . | nindent 20 }}
+      containers:
+        - name: controller
+          image: "{{ .Values.images.controller.repository }}:{{ .Values.images.controller.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.images.controller.pullPolicy }}
+          args:
+            - --csi-endpoint=unix:///csi/csi.sock
+            - --leader-election={{ .Values.controller.leaderElection }}
+            - --metrics-bind-address=:{{ .Values.controller.metricsPort }}
+            - --health-probe-bind-address=:{{ .Values.controller.probePort }}
+            {{- with .Values.controller.nodeStatusMaxAge }}
+            - --node-status-max-age={{ . }}
+            {{- end }}
+            # Rendered UNCONDITIONALLY, unlike every other --webhook-* flag below: the
+            # binary defaults --webhook-enabled to true, so an operator setting
+            # webhook.enabled=false needs this flag present to turn off the requirement
+            # for the other three. Gating it on the same value reproduces the bug it fixes.
+            - --webhook-enabled={{ .Values.webhook.enabled }}
+            {{- if .Values.webhook.enabled }}
+            - --webhook-port={{ .Values.webhook.port }}
+            - --webhook-service-name={{ include "local-volume-csi.fullname" . }}-webhook
+            - --webhook-namespace={{ .Release.Namespace }}
+            - --webhook-config-name={{ include "local-volume-csi.fullname" . }}
+            - --webhook-cert-secret={{ include "local-volume-csi.fullname" . }}-webhook-cert
+            {{- if .Values.webhook.certManager.enabled }}
+            # Non-empty means "cert-manager owns this": the controller
+            # reads the mounted files and generates nothing.
+            - --webhook-cert-dir=/etc/webhook/certs
+            {{- end }}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.controller.metricsPort }}
+            - name: healthz
+              containerPort: {{ .Values.controller.probePort }}
+            {{- if .Values.webhook.enabled }}
+            - name: webhook
+              containerPort: {{ .Values.webhook.port }}
+            {{- end }}
+          # Liveness is the manager's healthz.Ping — "the process is alive" and nothing
+          # more. Deliberately NOT the CSI Probe RPC, which reports FailedPrecondition
+          # until the informer caches sync, and restarting resets the sync it waits for.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          # Readiness IS the cache-sync verdict and, with the webhook on, that the
+          # apiserver trusts this replica's certificate through the injected caBundle:
+          # a replica the apiserver cannot call must not be in the endpoints. Gating
+          # traffic is what that calls for, not killing the process.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            # 5s rather than the default 1s: the gate's read of the webhook
+            # configuration is UNCACHED, so it costs an apiserver round trip
+            # every 10s and a loaded apiserver can take longer than a second.
+            # Keep it ABOVE the gate's own 3s read budget (DefaultReadTimeout in
+            # internal/controller/webhook/readiness.go): the budget is what makes
+            # a slow read fail in time for the latched verdict to answer here,
+            # and below 3s this probe expires first and drops a healthy replica.
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+            {{- if and .Values.webhook.enabled .Values.webhook.certManager.enabled }}
+            - name: webhook-certs
+              mountPath: /etc/webhook/certs
+              readOnly: true
+            {{- end }}
+          {{- with .Values.controller.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.controller.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        - name: csi-provisioner
+          image: "{{ .Values.sidecars.provisioner.repository }}:{{ .Values.sidecars.provisioner.tag }}"
+          args:
+            - --csi-address=/csi/csi.sock
+            - --leader-election=true
+            - --leader-election-namespace={{ .Release.Namespace }}
+            - --extra-create-metadata={{ .Values.provisioner.extraCreateMetadata }}
+            - --enable-capacity={{ .Values.provisioner.enableCapacity }}
+            - --capacity-ownerref-level={{ .Values.provisioner.capacityOwnerrefLevel }}
+            # This driver has no snapshots. The sweep needs access to VolumeSnapshots,
+            # which the role withholds, and would fail on a cluster that has them.
+            - --snapshot-orphan-sweep-interval=0
+            - --v=2
+          env:
+            # --enable-capacity needs to find its own Deployment to own
+            # the CSIStorageCapacity objects it writes.
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+          {{- with .Values.controller.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.sidecars.provisioner.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        - name: csi-resizer
+          image: "{{ .Values.sidecars.resizer.repository }}:{{ .Values.sidecars.resizer.tag }}"
+          args:
+            - --csi-address=/csi/csi.sock
+            - --leader-election=true
+            - --leader-election-namespace={{ .Release.Namespace }}
+            - --v=2
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+          {{- with .Values.controller.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.sidecars.resizer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        # The socket never leaves the pod: each replica's sidecars talk
+        # to that replica's own controller, and they elect
+        # independently of the manager's election.
+        - name: socket-dir
+          emptyDir: {}
+        {{- if and .Values.webhook.enabled .Values.webhook.certManager.enabled }}
+        - name: webhook-certs
+          secret:
+            secretName: {{ include "local-volume-csi.fullname" . }}-webhook-cert
+        {{- end }}
+      {{- with .Values.controller.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The controller tolerates its OWN taint unconditionally. Under NoExecute on the
+      # node it runs on, the taint manager would otherwise delete the pod that set the
+      # taint, its replacement would pend behind it, and nothing could ever remove it.
+      # Not a value: an operator who removed it would recreate the deadlock.
+      tolerations:
+        - key: localvolume.k8s.maxf.dev/out-of-space
+          operator: Exists
+        {{- with .Values.controller.tolerations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

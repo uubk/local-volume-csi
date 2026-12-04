@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a capability this driver does not have
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: |
+        What are you trying to do that you cannot do today? Describe the
+        situation rather than the feature -- it often has a solution the
+        driver already supports.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you have in mind
+      description: Optional. A sketch of the API or behaviour you imagine.
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you tried instead
+      description: Workarounds you have already ruled out, and why.
+    validations:
+      required: false

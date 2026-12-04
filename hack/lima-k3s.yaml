@@ -1,0 +1,139 @@
+# hack/lima-k3s.yaml -- a dedicated k3s VM for the e2e suite, separate from the dev VM
+# on destructive-test grounds: filling a pool to 100% in the VM that also runs the
+# loopback quota suite reintroduces exactly the coupling a dedicated VM avoids. Arch
+# follows the host, so this is arm64 on Apple Silicon.
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img"
+    arch: "x86_64"
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: "aarch64"
+
+cpus: 4
+memory: "6GiB"
+# 24GiB, not 40: the development host has under 14 GB free on its
+# APFS container. Lima allocates the disk sparsely so the declared size
+# is a ceiling rather than a reservation, but a ceiling above the host's
+# real headroom is a trap rather than a safety margin.
+disk: "24GiB"
+
+mounts:
+  # The same absolute path as the host, so image tarballs written by
+  # `make images` are readable from inside without copying.
+  - location: "~/sources/local-volume"
+    writable: true
+
+portForwards:
+  # The kubeconfig k3s writes points at 127.0.0.1:6443, and the e2e
+  # suite runs on the HOST.
+  - guestPort: 6443
+    hostPort: 6443
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      apt-get update
+      apt-get install -y xfsprogs quota curl
+
+      # Preconditions this VM exists to satisfy. Fail loudly at
+      # provision time rather than leaving a subtly useless VM behind.
+      KERNEL_RELEASE=$(uname -r)
+      KERNEL_VERSION=${KERNEL_RELEASE%%-*}
+      if ! printf '%s\n%s\n' "5.14" "$KERNEL_VERSION" | sort -C -V; then
+        echo "kernel $KERNEL_RELEASE is older than 5.14, which quotactl_fd requires" >&2
+        exit 1
+      fi
+      grep -q '^CONFIG_XFS_QUOTA=y' "/boot/config-$(uname -r)"
+
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      # The pool filesystem: a 4 GiB loopback XFS image on the VM's OWN virtual disk,
+      # so a destructive fill never touches the developer's real filesystem. It also
+      # puts the pool on a DIFFERENT filesystem from nodefs, which is the case the
+      # exhaustion tests need.
+      #
+      # 4 GiB, and it must stay in step with poolSizeGi in test/e2e/framework_test.go,
+      # which is where the exhaustion fill arithmetic and the quota headroom floor are
+      # derived from. Nothing compares this literal with that constant before a run;
+      # requirePoolSize fails the exhaustion and quota tests if the running filesystem
+      # is not the size the constant says.
+      #
+      # The file is sparse, so its declared size is what a full fill eventually
+      # consumes on the host -- which is why this is the number that bounds a run's
+      # cost, and why halving it from the original 8 GiB halves the bytes the
+      # exhaustion fill has to write.
+      IMG=/var/lib/local-volume.img
+      MNT=/var/lib/local-volume
+      if [ ! -f "$IMG" ]; then
+        truncate -s 4G "$IMG"
+        mkfs.xfs -q "$IMG"
+      fi
+      mkdir -p "$MNT"
+      if ! grep -q "$MNT" /etc/fstab; then
+        echo "$IMG $MNT xfs loop,prjquota 0 0" >> /etc/fstab
+      fi
+      mountpoint -q "$MNT" || mount "$MNT"
+
+      # 0700 AFTER the mount, not before: the XFS root inode is what is visible once the
+      # image is mounted over the mountpoint, and mkfs.xfs leaves it 0755, so chmod'ing
+      # first would modify a directory nothing can reach again.
+      #
+      # The pool root is always 0700 root:root, and that is the entire containment
+      # argument for 0777 volume directories.
+      chmod 0700 "$MNT"
+      chown root:root "$MNT"
+
+      # Prove project quota is actually ON before anything depends on
+      # it. Mounting with -o prjquota can succeed on a kernel that
+      # silently ignores it.
+      xfs_quota -x -c 'state -p' "$MNT" | grep -q 'Accounting: ON'
+      mount | grep "$MNT" | grep -q prjquota
+
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      # k3s: a real kubelet in a single binary, with the components we do not use
+      # disabled. --write-kubeconfig-mode 0644 is what lets `make e2e-vm` read the
+      # kubeconfig out without sudo prompting.
+      #
+      # --disable local-storage: k3s bundles the exact provisioner this driver
+      # supersedes and gives it a StorageClass named "local-path" — the identical name
+      # this chart reuses deliberately — so `helm install` otherwise fails on invalid
+      # ownership metadata. This VM models a cluster that has already taken that
+      # migration step.
+      if ! command -v k3s >/dev/null; then
+        curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -s - server \
+          --disable traefik \
+          --disable servicelb \
+          --disable local-storage \
+          --write-kubeconfig-mode 0644
+      fi
+
+      # Wait for the node to be Ready before asserting anything.
+      for i in $(seq 1 60); do
+        if k3s kubectl get nodes 2>/dev/null | grep -q ' Ready '; then break; fi
+        sleep 5
+      done
+      k3s kubectl get nodes
+
+      # The floor is 1.27. A channel install can move; assert
+      # rather than assume.
+      SERVER_MINOR=$(k3s kubectl version -o json | grep -o '"minor": *"[0-9]*"' | head -1 | grep -o '[0-9]*')
+      if [ "$SERVER_MINOR" -lt 27 ]; then
+        echo "k3s server is 1.$SERVER_MINOR, below the 1.27 floor" >&2
+        exit 1
+      fi
+      echo "k3s server minor version: $SERVER_MINOR"
+
+      # Pre-pull the workload image so the e2e suite does not depend on
+      # registry availability at test time.
+      k3s ctr images pull docker.io/library/busybox:1.36
+
+      # Upstream local-path-provisioner, for the migration e2e. Same reason as
+      # busybox above: the suite
+      # must not depend on registry availability at test time.
+      k3s ctr images pull docker.io/rancher/local-path-provisioner:v0.0.31

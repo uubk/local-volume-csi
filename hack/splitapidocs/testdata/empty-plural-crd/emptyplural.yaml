@@ -1,0 +1,12 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: emptyplurals.example.test
+spec:
+  group: example.test
+  names:
+    kind: EmptyPlural
+    plural: ""
+    singular: emptyplural
+  scope: Cluster
+  versions: []

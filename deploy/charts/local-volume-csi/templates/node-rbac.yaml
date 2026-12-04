@@ -1,0 +1,58 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-node
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-node
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumes/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumenodes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumenodes/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["localvolume.k8s.maxf.dev"]
+    resources: ["localvolumepools"]
+    verbs: ["get", "list", "watch"]
+  # READ ONLY, deliberately: tainting is the controller's job, so
+  # cluster-wide node-mutation capability is held by ONE central
+  # ServiceAccount rather than by a pod on every node. Adding patch
+  # here would never fail anything, which is why it has a test.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-node
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "local-volume-csi.fullname" . }}-node
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "local-volume-csi.fullname" . }}-node
+    namespace: {{ .Release.Namespace }}

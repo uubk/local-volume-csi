@@ -1,0 +1,87 @@
+/* Hextra picks this file up automatically (see the theme's head.html).
+   Everything here belongs to the Mermaid lightbox in
+   assets/js/mermaid-lightbox.js. */
+
+pre.mermaid {
+  cursor: zoom-in;
+}
+
+pre.mermaid:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 4px;
+}
+
+/* No page scroll behind the open lightbox. */
+body.lv-lightbox-open {
+  overflow: hidden;
+}
+
+.lv-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  background: rgba(10, 10, 12, 0.9);
+  cursor: zoom-out;
+}
+
+/* The theme's reset sets display: none on [hidden], but the display: flex
+   above would win on order; restate it. */
+.lv-lightbox[hidden] {
+  display: none;
+}
+
+/* The stage is what the SVG fills. flex: 1 with min-height: 0 gives it a
+   definite height, so the SVG's height: 100% means "the viewport, minus
+   the close button and the hint". Mermaid diagrams have a transparent
+   background, so the stage carries the page's own background colour in
+   both themes or a light-theme diagram would be unreadable on the dark
+   backdrop. */
+.lv-lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 3.5rem 1.5rem 0.75rem;
+  padding: 1rem;
+  border-radius: 0.5rem;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dark .lv-lightbox-stage {
+  background: #111;
+}
+
+.lv-lightbox-stage svg {
+  width: 100%;
+  height: 100%;
+  max-width: none !important;
+}
+
+.lv-lightbox-close {
+  position: absolute;
+  top: 0.5rem;
+  right: 1rem;
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  background: none;
+  color: #fff;
+  font-size: 2rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lv-lightbox-close:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+.lv-lightbox-hint {
+  margin: 0 0 0.75rem;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 0.875rem;
+}

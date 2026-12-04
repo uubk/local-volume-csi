@@ -1,0 +1,5 @@
+/bin/
+/.superpowers/
+*.img
+.DS_Store
+.idea/

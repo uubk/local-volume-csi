@@ -1,0 +1,123 @@
+# Every job calls a make target rather than inlining the command, so a
+# developer's laptop and a runner execute the same thing by construction.
+#
+# NOT here: the e2e suite. It needs a k3s cluster and an XFS pool, and its
+# own budget is 40 minutes -- not a per-pull-request cost. It lives in
+# e2e.yml, which runs on main, nightly, on demand, and on a pull request
+# carrying the `run-e2e` label.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    # Ceilings, not budgets: GitHub's default is 360 minutes, so a job that
+    # wedges -- a hung apt mirror, an envtest apiserver that never comes up --
+    # holds a runner for six hours and reports nothing useful at the end of
+    # it. Each number is a generous multiple of the job's observed cost, set
+    # so that hitting one is always a fault rather than a slow day.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: make lint
+
+  verify:
+    name: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      # Regenerates from api/ and the chart and fails on any diff, so a
+      # kubebuilder marker changed without `make manifests` cannot merge.
+      - run: make verify-generated
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: make test
+      # lv-preflight is documented as a laptop tool run against the
+      # operator's own kubeconfig, so it has to keep building for darwin.
+      # Nothing else in this repository is built for a non-Linux target.
+      - run: make lv-preflight-darwin
+
+  test-api:
+    name: test-api
+    runs-on: ubuntu-24.04
+    # Above the Makefile's own -timeout 15m per package binary, so a single
+    # overrunning suite is reported by go test rather than truncated here.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      # setup-envtest downloads a real apiserver and etcd. Cache them on
+      # the version string: re-downloading a control plane on every run is
+      # the slowest avoidable thing in this workflow.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin/k8s
+          key: envtest-${{ runner.os }}-1.27.1
+      - run: make test-api
+
+  test-integration:
+    name: test-integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: sudo apt-get update && sudo apt-get install -y xfsprogs quota
+      # The same two preconditions hack/lima-k3s.yaml asserts at provision
+      # time. A runner image that regresses either would otherwise surface
+      # as a baffling mkfs failure deep in a test.
+      - name: assert the kernel can do XFS project quotas
+        run: |
+          set -eux
+          KERNEL=$(uname -r); KERNEL_VERSION=${KERNEL%%-*}
+          printf '%s\n%s\n' "5.14" "$KERNEL_VERSION" | sort -C -V \
+            || { echo "kernel $KERNEL is older than 5.14, which quotactl_fd needs" >&2; exit 1; }
+          # Split from the grep on purpose. Under `set -eux` a MISSING
+          # /boot/config-* and a kernel genuinely built without the option
+          # both exit 1 from the same line, so the check could not do the one
+          # thing it exists for -- fail by name. Ubuntu's images do ship the
+          # file; a runner image that stops doing so must say so, not look
+          # like a kernel regression.
+          CONFIG="/boot/config-$(uname -r)"
+          test -r "$CONFIG" || { echo "no readable $CONFIG on this runner image, so CONFIG_XFS_QUOTA cannot be verified" >&2; exit 1; }
+          grep -q '^CONFIG_XFS_QUOTA=y' "$CONFIG" || { echo "$CONFIG lacks CONFIG_XFS_QUOTA=y" >&2; exit 1; }
+      # testutil.NewFS builds its own loopback XFS per test -- truncate,
+      # mkfs.xfs, mount -o loop,prjquota in a t.TempDir. Root and xfsprogs
+      # are the only things it needs from the host.
+      - run: make test-integration

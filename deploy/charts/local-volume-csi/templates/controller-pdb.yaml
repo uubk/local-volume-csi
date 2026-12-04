@@ -1,0 +1,14 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+spec:
+  # Two replicas without this is not the design: a drain can take both
+  # at once, and "failover in seconds" becomes an outage.
+  minAvailable: {{ .Values.controller.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "local-volume-csi.controllerSelectorLabels" . | nindent 6 }}

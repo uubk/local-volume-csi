@@ -1,0 +1,23 @@
+apiVersion: v2
+name: local-volume-csi
+description: A CSI driver for node-local volumes backed by XFS project quotas
+type: application
+# Chart version and appVersion move together for a v1alpha1 API.
+#
+# BOTH ARE MAINTAINED BY release-please, through the extra-files entry in
+# release-please-config.json: the markers below are what its generic
+# updater rewrites, and a release PR carries the bump in the same commit
+# as CHANGELOG.md and .release-please-manifest.json. Do not edit them by
+# hand -- deploy/kustomize/base is `helm template` output, so every image
+# tag and version label in it comes from these two lines. The extra-files
+# entry must keep "type": "generic": given a bare path, release-please
+# rewrites this file as YAML, which bumps only `version` and drops the
+# markers.
+#
+# The release workflow still passes `helm package --version/--app-version`
+# explicitly. That is redundant while these track the tag, and deliberately
+# kept: it is what makes the PUBLISHED chart right even if the two ever
+# drift.
+version: 0.1.0 # x-release-please-version
+appVersion: "0.1.0" # x-release-please-version
+kubeVersion: ">=1.27.0-0"

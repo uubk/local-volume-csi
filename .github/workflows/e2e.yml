@@ -1,0 +1,239 @@
+# The e2e suite, on a runner that is itself the node.
+#
+# Locally this suite runs on the developer's host against a Lima VM, and
+# every node-level command goes through `limactl shell`. Here there is no
+# VM: the runner is the node, so E2E_NODE_EXEC and NODE_SH both select the
+# `sudo`-on-this-machine half of that seam (test/e2e/nodeexec, and the
+# Makefile's NODE_SH).
+#
+# NOT in ci.yml, deliberately: the suite's own budget is 40 minutes, which
+# is not a per-pull-request cost. It runs on main, nightly, on demand, and
+# on a pull request that asks for it with the `run-e2e` label.
+#
+# The provisioning below is transcribed from hack/lima-k3s.yaml: the same
+# pool and the same k3s flags. Nothing compares the two, so change them
+# together.
+name: e2e
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 03:00 UTC. A nightly run is what catches a runner-image regression
+    # on a repository whose pull requests mostly do not carry the label.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    # `labeled` as well as the usual three: adding run-e2e to an open pull
+    # request has to start a run, or the label could only ever be applied
+    # before the first push.
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.k3s }})
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-e2e')
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # k3s release channels. The nightly and manual runs add the oldest
+        # Kubernetes version the chart accepts (kubeVersion in Chart.yaml).
+        k3s: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["stable", "v1.27"]' || '["stable"]') }}
+    # A ceiling, not a budget. `make test-e2e` carries its own -timeout 50m,
+    # and the Makefile documents an UNBUDGETED worst case above it:
+    # removeLegacyProvisioner polls up to 3 minutes per fixture object
+    # across ten objects, and six tests install it. On a laptop that is a
+    # stuck terminal; here it is a held runner. 75 leaves that 50m budget
+    # plus provisioning, the image build and the deploy inside the ceiling
+    # while still cutting a wedged run well short of GitHub's six-hour
+    # default -- it was 60 against a 40m budget, and the same ~25 minutes
+    # of headroom is what the carve-out scenario's longer budget needs.
+    timeout-minutes: 75
+    env:
+      # The node seam, both halves. Defaults are lima; a runner has no
+      # limactl.
+      E2E_NODE_EXEC: local
+      NODE_SH: sudo
+      # The Makefile's default is written by `make e2e-vm`, which is Lima
+      # lifecycle and never runs here. k3s writes this one, mode 0644 by
+      # the --write-kubeconfig-mode flag below.
+      E2E_KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+    steps:
+      # The hosted image fills most of / with toolchains this job never
+      # uses, and the pool images are materialised on / for real: the
+      # exhaustion test wants 8 GiB free there when it starts.
+      - name: free disk space
+        run: |
+          set -eux
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # Not setup-go's cache: its key is shared with ci.yml, which never
+          # builds the images, so the ko build compiled every dependency
+          # cold each night (169 s for the controller, measured 2026-11-07).
+          cache: false
+      # This job's own build and module cache. The sha suffix makes every
+      # push save a fresh entry; the restore keys warm it from the last one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: e2e-go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            e2e-go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            e2e-go-${{ runner.os }}-
+
+      - run: sudo apt-get update && sudo apt-get install -y xfsprogs quota
+
+      # The same two preconditions hack/lima-k3s.yaml asserts at provision
+      # time, and ci.yml's test-integration job asserts for the loopback
+      # tier. A runner image that regresses either would otherwise surface
+      # as a baffling mkfs failure deep in a test.
+      - name: assert the kernel can do XFS project quotas
+        run: |
+          set -eux
+          KERNEL=$(uname -r); KERNEL_VERSION=${KERNEL%%-*}
+          printf '%s\n%s\n' "5.14" "$KERNEL_VERSION" | sort -C -V \
+            || { echo "kernel $KERNEL is older than 5.14, which quotactl_fd needs" >&2; exit 1; }
+          CONFIG="/boot/config-$(uname -r)"
+          test -r "$CONFIG" || { echo "no readable $CONFIG on this runner image, so CONFIG_XFS_QUOTA cannot be verified" >&2; exit 1; }
+          grep -q '^CONFIG_XFS_QUOTA=y' "$CONFIG" || { echo "$CONFIG lacks CONFIG_XFS_QUOTA=y" >&2; exit 1; }
+
+      # The pool: a sparse loopback XFS image, on a DIFFERENT filesystem
+      # from nodefs, which is the case the exhaustion tests need.
+      #
+      # 4G must stay in step with poolSizeGi in test/e2e/framework_test.go,
+      # which the suite compares with the running filesystem, and with
+      # hack/lima-k3s.yaml.
+      - name: provision the pool filesystem
+        run: |
+          set -eux
+          IMG=/var/lib/local-volume.img
+          MNT=/var/lib/local-volume
+          sudo truncate -s 4G "$IMG"
+          sudo mkfs.xfs -q "$IMG"
+          sudo mkdir -p "$MNT"
+          sudo mount -o loop,prjquota "$IMG" "$MNT"
+
+          # 0700 AFTER the mount, not before: the XFS root inode is what is
+          # visible once the image is mounted over the mountpoint, and
+          # mkfs.xfs leaves it 0755, so chmod'ing first would modify a
+          # directory nothing can reach again.
+          #
+          # The pool root is always 0700 root:root, and that is the entire
+          # containment argument for 0777 volume directories.
+          sudo chmod 0700 "$MNT"
+          sudo chown root:root "$MNT"
+
+          # Prove project quota is actually ON before anything depends on
+          # it. Mounting with -o prjquota can succeed on a kernel that
+          # silently ignores it.
+          sudo xfs_quota -x -c 'state -p' "$MNT" | grep -q 'Accounting: ON'
+          mount | grep "$MNT" | grep -q prjquota
+
+      # k3s: a real kubelet in a single binary, with the components we do
+      # not use disabled.
+      #
+      # --disable local-storage: k3s bundles the exact provisioner this
+      # driver supersedes and gives it a StorageClass named "local-path" --
+      # the identical name this chart reuses deliberately -- so
+      # `helm install` otherwise fails on invalid ownership metadata.
+      #
+      # --write-kubeconfig-mode 0644 is what lets the suite read
+      # E2E_KUBECONFIG without sudo.
+      - name: install k3s
+        env:
+          INSTALL_K3S_CHANNEL: ${{ matrix.k3s }}
+        run: |
+          set -eux
+          curl -sfL https://get.k3s.io | sh -s - server \
+            --disable traefik \
+            --disable servicelb \
+            --disable local-storage \
+            --write-kubeconfig-mode 0644
+          for _ in $(seq 1 60); do
+            if sudo k3s kubectl get nodes 2>/dev/null | grep -q ' Ready '; then break; fi
+            sleep 5
+          done
+          sudo k3s kubectl get nodes
+          # The floor is 1.27. A channel install can move; assert rather
+          # than assume.
+          SERVER_MINOR=$(sudo k3s kubectl version -o json | grep -o '"minor": *"[0-9]*"' | head -1 | grep -o '[0-9]*')
+          if [ "$SERVER_MINOR" -lt 27 ]; then
+            echo "k3s server is 1.$SERVER_MINOR, below the 1.27 floor" >&2
+            exit 1
+          fi
+
+      # Pre-pulled for the same reason hack/lima-k3s.yaml pre-pulls them:
+      # the suite must not depend on registry availability at test time.
+      - name: pre-pull the workload images
+        run: |
+          set -eux
+          sudo k3s ctr images pull docker.io/library/busybox:1.36
+          sudo k3s ctr images pull docker.io/rancher/local-path-provisioner:v0.0.31
+
+      # Builds both images with ko, imports them through NODE_SH, applies
+      # the CRDs, installs the chart and waits for both rollouts.
+      - run: make e2e-deploy
+
+      # df first, so a failed free-space precondition can be read off the log.
+      - run: df -h / && make test-e2e
+
+      # On failure only: what the suite's last-observed lines cannot show.
+      # They name the symptom (a Pending pod, a label that stayed); the
+      # driver's logs, the node's taints and the LocalVolume objects say
+      # why. The short version is printed, the full set kept for a week.
+      - name: collect cluster diagnostics
+        if: failure()
+        env:
+          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+        run: |
+          set -ux
+          OUT=e2e-diagnostics
+          mkdir -p "$OUT"
+          kubectl get nodes -o wide > "$OUT/nodes.txt"
+          kubectl describe nodes > "$OUT/nodes-describe.txt"
+          kubectl get pods -A -o wide > "$OUT/pods.txt"
+          kubectl describe pods -A > "$OUT/pods-describe.txt"
+          kubectl get events -A --sort-by=.lastTimestamp -o wide > "$OUT/events.txt"
+          kubectl get pvc,pv -A -o wide > "$OUT/claims.txt"
+          kubectl get localvolumepools,localvolumenodes,localvolumes -o yaml > "$OUT/localvolume-objects.yaml"
+          kubectl get csistoragecapacities -A -o yaml > "$OUT/csistoragecapacities.yaml"
+          for workload in deployment/local-volume-csi-controller daemonset/local-volume-csi-node; do
+            name=${workload#*/}
+            kubectl -n kube-system logs "$workload" --all-containers --tail=-1 > "$OUT/$name.log"
+            kubectl -n kube-system logs "$workload" --all-containers --tail=-1 --previous > "$OUT/$name-previous.log"
+          done
+          { sudo journalctl -u k3s --no-pager; } > "$OUT/k3s.journal"
+          { sudo xfs_quota -x -c 'report -p' /var/lib/local-volume; } > "$OUT/xfs-quota.txt"
+          df -h > "$OUT/df.txt"
+
+          echo "::group::node taints"
+          kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.taints}{"\n"}{end}'
+          echo "::endgroup::"
+          echo "::group::pods not Running or Succeeded"
+          kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded
+          echo "::endgroup::"
+          echo "::group::last 40 warning events"
+          kubectl get events -A --field-selector=type=Warning --sort-by=.lastTimestamp | tail -40
+          echo "::endgroup::"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: e2e-diagnostics-${{ matrix.k3s }}
+          path: e2e-diagnostics
+          retention-days: 7

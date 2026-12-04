@@ -1,0 +1,704 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+    helm.sh/resource-policy: keep
+  name: localvolumes.localvolume.k8s.maxf.dev
+spec:
+  group: localvolume.k8s.maxf.dev
+  names:
+    kind: LocalVolume
+    listKind: LocalVolumeList
+    plural: localvolumes
+    shortNames:
+    - lv
+    singular: localvolume
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.nodeID
+      name: Node
+      type: string
+    - jsonPath: .spec.poolName
+      name: Pool
+      type: string
+    - format: int64
+      jsonPath: .spec.requestedBytes
+      name: Requested
+      type: integer
+    - format: int64
+      jsonPath: .status.usedBytes
+      name: Used
+      type: integer
+    - format: int64
+      jsonPath: .status.inodesUsed
+      name: Inodes
+      type: integer
+    - jsonPath: .spec.quotaMode
+      name: Mode
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.exceedsRequest
+      name: Exceeds
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          LocalVolume is one directory on one node with an XFS project quota. It
+          exists for as long as the data does, whether or not a
+          PersistentVolumeClaim currently uses it, and it is named after the CSI
+          volume handle, which is also the PersistentVolume's name. Deleting a
+          LocalVolume deletes the data; an admission webhook refuses the delete while
+          the PV is still in use. The one exception is a directory that carries a
+          project ID other than status.projectID: it is another volume's, so it is left
+          in place with a DirectoryKept event and only the LocalVolume goes.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec is the desired state, written by the controller.
+            properties:
+              claim:
+                description: |-
+                  Claim is the PersistentVolumeClaim this volume backs, recorded at
+                  CreateVolume and updated by the controller when a retained volume is
+                  rebound to a new claim. Unset until the volume is bound.
+                properties:
+                  name:
+                    description: Name of the claim.
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace of the claim.
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID of the claim, when it was known at snapshot time.
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+              inodeLimitPerGiB:
+                default: 0
+                description: |-
+                  InodeLimitPerGiB overrides the pool's inode ratio for this volume,
+                  clamped by the pool's maxInodeLimitPerGiB. Set from the StorageClass
+                  parameter of the same name. Defaults to 0, which uses the pool's
+                  ratio.
+                format: int64
+                minimum: 0
+                type: integer
+              legacyCleanup:
+                default: false
+                description: |-
+                  LegacyCleanup marks this object as a cleanup record created by legacy
+                  garbage collection, not a volume to serve: the node agent never
+                  provisions it, and deleting it runs the same directory teardown an
+                  ordinary volume gets. Defaults to false. Immutable.
+                type: boolean
+                x-kubernetes-validations:
+                - message: legacyCleanup is immutable
+                  rule: self == oldSelf
+              nodeID:
+                description: |-
+                  NodeID is the identity of the node holding the data: the value of the
+                  pool's nodeIdentityKey label on that Node. Equal to the Node name under
+                  the default key, kubernetes.io/hostname. Immutable.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: nodeID is immutable; a volume cannot move between nodes
+                  rule: self == oldSelf
+              overcommitPercent:
+                default: 100
+                description: |-
+                  OvercommitPercent divides what the volume books against the pool:
+                  reservationBytes = requestedBytes * 100 / overcommitPercent. It never
+                  changes the hard limit, which is always requestedBytes. 100 books the
+                  full size; 400 books a quarter of it. Defaults to 100.
+                format: int32
+                minimum: 100
+                type: integer
+              path:
+                description: |-
+                  Path is the absolute host path of the volume directory. For a native
+                  volume it is <pool path>/<volume name>; an adopted volume keeps the
+                  directory its legacy PV pointed at. Must lie inside the pool's path.
+                  Immutable.
+                type: string
+                x-kubernetes-validations:
+                - message: path is immutable
+                  rule: self == oldSelf
+              poolName:
+                description: PoolName is the LocalVolumePool this volume belongs to.
+                  Immutable.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: poolName is immutable
+                  rule: self == oldSelf
+              provenance:
+                default: Native
+                description: |-
+                  Provenance records whether this driver created the volume (Native) or
+                  took over an existing directory (Adopted). Defaults to Native.
+                  Immutable.
+                enum:
+                - Native
+                - Adopted
+                type: string
+                x-kubernetes-validations:
+                - message: provenance is immutable; a volume cannot change where it
+                    came from
+                  rule: self == oldSelf
+              quotaMode:
+                default: Enforce
+                description: |-
+                  QuotaMode is whether the limits are enforced. Enforce applies the block
+                  and inode hard limits. Account stamps the project ID and reports usage
+                  but leaves both limits at zero, so the volume is unbounded. Native
+                  volumes take the pool's defaultQuotaMode; adopted volumes start in
+                  Account, and moving one to Enforce is admitted only once its usage fits
+                  under its limits. Defaults to Enforce.
+                enum:
+                - Account
+                - Enforce
+                type: string
+              requestedBytes:
+                description: |-
+                  RequestedBytes is the volume's size: the block hard limit applied under
+                  quotaMode Enforce, and the capacity reported to kubelet. Mutable;
+                  volume expansion raises it.
+                format: int64
+                minimum: 1
+                type: integer
+              swap:
+                description: |-
+                  Swap is present while a migration swap is in progress or after it has
+                  completed, and absent otherwise. Written by the controller.
+                properties:
+                  claim:
+                    description: |-
+                      Claim is the captured PersistentVolumeClaim, replayed once the
+                      replacement PV exists. Cleared when the swap completes.
+                    properties:
+                      annotations:
+                        additionalProperties:
+                          type: string
+                        description: Annotations the captured claim carried, replayed
+                          unchanged.
+                        type: object
+                      labels:
+                        additionalProperties:
+                          type: string
+                        description: Labels the captured claim carried, replayed unchanged.
+                        type: object
+                      name:
+                        description: Name of the captured claim.
+                        minLength: 1
+                        type: string
+                      namespace:
+                        description: Namespace of the captured claim.
+                        minLength: 1
+                        type: string
+                      spec:
+                        description: |-
+                          Spec is the captured claim spec. volumeName is overwritten at replay
+                          time to name the replacement PV; everything else is replayed as
+                          captured.
+                        properties:
+                          accessModes:
+                            description: |-
+                              accessModes contains the desired access modes the volume should have.
+                              More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#access-modes-1
+                            items:
+                              type: string
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          dataSource:
+                            description: |-
+                              dataSource field can be used to specify either:
+                              * An existing VolumeSnapshot object (snapshot.storage.k8s.io/VolumeSnapshot)
+                              * An existing PVC (PersistentVolumeClaim)
+                              If the provisioner or an external controller can support the specified data source,
+                              it will create a new volume based on the contents of the specified data source.
+                              dataSource contents will be copied to dataSourceRef, and dataSourceRef contents will be
+                              copied to dataSource when dataSourceRef.namespace is not specified.
+                              If the namespace is specified, then dataSourceRef will not be copied to dataSource.
+                            properties:
+                              apiGroup:
+                                description: |-
+                                  APIGroup is the group for the resource being referenced.
+                                  If APIGroup is not specified, the specified Kind must be in the core API group.
+                                  For any other third-party types, APIGroup is required.
+                                type: string
+                              kind:
+                                description: Kind is the type of resource being referenced
+                                type: string
+                              name:
+                                description: Name is the name of resource being referenced
+                                type: string
+                            required:
+                            - kind
+                            - name
+                            type: object
+                            x-kubernetes-map-type: atomic
+                          dataSourceRef:
+                            description: |-
+                              dataSourceRef specifies the object from which to populate the volume with data, if a non-empty
+                              volume is desired. This may be any object from a non-empty API group (non
+                              core object) or a PersistentVolumeClaim object.
+                              When this field is specified, volume binding will only succeed if the type of
+                              the specified object matches some installed volume populator or dynamic
+                              provisioner.
+                              This field will replace the functionality of the dataSource field and as such
+                              if both fields are non-empty, they must have the same value. For backwards
+                              compatibility, when namespace isn't specified in dataSourceRef,
+                              both fields (dataSource and dataSourceRef) will be set to the same
+                              value automatically if one of them is empty and the other is non-empty.
+                              When namespace is specified in dataSourceRef,
+                              dataSource isn't set to the same value and must be empty.
+                              There are three important differences between dataSource and dataSourceRef:
+                              * While dataSource only allows two specific types of objects, dataSourceRef
+                                allows any non-core object, as well as PersistentVolumeClaim objects.
+                              * While dataSource ignores disallowed values (dropping them), dataSourceRef
+                                preserves all values, and generates an error if a disallowed value is
+                                specified.
+                              * While dataSource only allows local objects, dataSourceRef allows objects
+                                in any namespaces.
+                              (Alpha) Using the namespace field of dataSourceRef requires the CrossNamespaceVolumeDataSource feature gate to be enabled.
+                            properties:
+                              apiGroup:
+                                description: |-
+                                  APIGroup is the group for the resource being referenced.
+                                  If APIGroup is not specified, the specified Kind must be in the core API group.
+                                  For any other third-party types, APIGroup is required.
+                                type: string
+                              kind:
+                                description: Kind is the type of resource being referenced
+                                type: string
+                              name:
+                                description: Name is the name of resource being referenced
+                                type: string
+                              namespace:
+                                description: |-
+                                  Namespace is the namespace of resource being referenced
+                                  Note that when a namespace is specified, a gateway.networking.k8s.io/ReferenceGrant object is required in the referent namespace to allow that namespace's owner to accept the reference. See the ReferenceGrant documentation for details.
+                                  (Alpha) This field requires the CrossNamespaceVolumeDataSource feature gate to be enabled.
+                                type: string
+                            required:
+                            - kind
+                            - name
+                            type: object
+                          resources:
+                            description: |-
+                              resources represents the minimum resources the volume should have.
+                              Users are allowed to specify resource requirements
+                              that are lower than previous value but must still be higher than capacity recorded in the
+                              status field of the claim.
+                              More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#resources
+                            properties:
+                              limits:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Limits describes the maximum amount of compute resources allowed.
+                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                type: object
+                              requests:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Requests describes the minimum amount of compute resources required.
+                                  If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                                  otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                type: object
+                            type: object
+                          selector:
+                            description: selector is a label query over volumes to
+                              consider for binding.
+                            properties:
+                              matchExpressions:
+                                description: matchExpressions is a list of label selector
+                                  requirements. The requirements are ANDed.
+                                items:
+                                  description: |-
+                                    A label selector requirement is a selector that contains values, a key, and an operator that
+                                    relates the key and values.
+                                  properties:
+                                    key:
+                                      description: key is the label key that the selector
+                                        applies to.
+                                      type: string
+                                    operator:
+                                      description: |-
+                                        operator represents a key's relationship to a set of values.
+                                        Valid operators are In, NotIn, Exists and DoesNotExist.
+                                      type: string
+                                    values:
+                                      description: |-
+                                        values is an array of string values. If the operator is In or NotIn,
+                                        the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                        the values array must be empty. This array is replaced during a strategic
+                                        merge patch.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                  required:
+                                  - key
+                                  - operator
+                                  type: object
+                                type: array
+                                x-kubernetes-list-type: atomic
+                              matchLabels:
+                                additionalProperties:
+                                  type: string
+                                description: |-
+                                  matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                  map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                  operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                type: object
+                            type: object
+                            x-kubernetes-map-type: atomic
+                          storageClassName:
+                            description: |-
+                              storageClassName is the name of the StorageClass required by the claim.
+                              More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#class-1
+                            type: string
+                          volumeAttributesClassName:
+                            description: |-
+                              volumeAttributesClassName may be used to set the VolumeAttributesClass used by this claim.
+                              If specified, the CSI driver will create or update the volume with the attributes defined
+                              in the corresponding VolumeAttributesClass. This has a different purpose than storageClassName,
+                              it can be changed after the claim is created. An empty string or nil value indicates that no
+                              VolumeAttributesClass will be applied to the claim. If the claim enters an Infeasible error state,
+                              this field can be reset to its previous value (including nil) to cancel the modification.
+                              If the resource referred to by volumeAttributesClass does not exist, this PersistentVolumeClaim will be
+                              set to a Pending state, as reflected by the modifyVolumeStatus field, until such as a resource
+                              exists.
+                              More info: https://kubernetes.io/docs/concepts/storage/volume-attributes-classes/
+                            type: string
+                          volumeMode:
+                            description: |-
+                              volumeMode defines what type of volume is required by the claim.
+                              Value of Filesystem is implied when not included in claim spec.
+                            type: string
+                          volumeName:
+                            description: volumeName is the binding reference to the
+                              PersistentVolume backing this claim.
+                            type: string
+                        type: object
+                      uid:
+                        description: |-
+                          UID of the captured claim. The controller deletes that claim only while
+                          it still carries this UID, so a claim recreated under the same name is
+                          never deleted by mistake; the swap stops with a ForeignClaim event
+                          instead.
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    - spec
+                    - uid
+                    type: object
+                  completedAt:
+                    description: |-
+                      CompletedAt is set when the swap has finished. A swap with completedAt
+                      set is inert: it no longer blocks deleting the LocalVolume.
+                    format: date-time
+                    type: string
+                  formerPVUID:
+                    description: |-
+                      FormerPVUID is the UID of the legacy PersistentVolume being replaced.
+                      The controller deletes that PV only while it still carries this UID, so
+                      a PV recreated under the same name is never deleted by mistake.
+                    type: string
+                  reclaimPolicy:
+                    description: |-
+                      ReclaimPolicy is the reclaim policy the replacement PV will carry, read
+                      from the captured claim's StorageClass at capture time (Delete when the
+                      class sets none). Editing the class mid-swap does not change it.
+                    type: string
+                  requestedAt:
+                    description: RequestedAt is when the controller captured the swap
+                      request.
+                    format: date-time
+                    type: string
+                required:
+                - requestedAt
+                type: object
+            required:
+            - nodeID
+            - path
+            - poolName
+            - requestedBytes
+            type: object
+            x-kubernetes-validations:
+            - message: path must be absolute
+              rule: self.path.startsWith('/')
+          status:
+            description: Status is the observed state, written by the node agent.
+            properties:
+              appliedInodeLimit:
+                description: |-
+                  AppliedInodeLimit is the inode hard limit the kernel currently holds.
+                  Zero means unlimited. Compare usage against inodeLimit, not this.
+                format: int64
+                type: integer
+              appliedMode:
+                description: |-
+                  AppliedMode is the volume directory's current permission bits: "2770"
+                  when the last mount applied a pod fsGroup, "0777" otherwise. Empty until
+                  the volume has been provisioned once and never cleared afterwards: a
+                  volume that has it and whose directory is gone has lost its data, and is
+                  failed rather than recreated empty.
+                type: string
+              appliedQuotaBytes:
+                description: |-
+                  AppliedQuotaBytes is the block hard limit the kernel currently holds
+                  for the project. Zero means unlimited, which is what quotaMode Account
+                  and a refused enforcement both look like.
+                format: int64
+                type: integer
+              conditions:
+                description: |-
+                  Conditions holds one condition type, Ready. It is True with reason
+                  Provisioned when the volume is serving, and True with reason
+                  EnforcementRefused when it is serving but the requested limit could
+                  not be applied. It is False with a reason naming the fault otherwise:
+                  Pending, Stamping, StampStalled, PoolNotFound, FilesystemError,
+                  ProjectIDRangeExhausted, VolumeDataMissing, ProjectIDCollision,
+                  VolumePathOutsidePool, Releasing, Released or Orphaned.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              exceedsBlockLimit:
+                description: ExceedsBlockLimit is usedBytes > requestedBytes, in every
+                  quota mode.
+                type: boolean
+              exceedsInodeLimit:
+                description: ExceedsInodeLimit is inodesUsed > inodeLimit, in every
+                  quota mode.
+                type: boolean
+              exceedsRequest:
+                description: |-
+                  ExceedsRequest is exceedsBlockLimit or exceedsInodeLimit. The node
+                  agent mirrors it into the localvolume.k8s.maxf.dev/exceeds-request
+                  label so it can be selected server-side.
+                type: boolean
+              formerClaim:
+                description: |-
+                  FormerClaim is the claim the volume belonged to when it became
+                  retained, snapshotted once and cleared together with retainedAt.
+                properties:
+                  name:
+                    description: Name of the claim.
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace of the claim.
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID of the claim, when it was known at snapshot time.
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+              inodeLimit:
+                description: |-
+                  InodeLimit is the inode budget this volume is rated for, derived from
+                  requestedBytes and the pool's effective inode ratio, whether or not it
+                  is currently enforced. Set once the node agent has reconciled the
+                  volume.
+                format: int64
+                type: integer
+              inodesUsed:
+                description: |-
+                  InodesUsed is the number of inodes the project currently holds.
+                  Partial while the phase is Stamping.
+                format: int64
+                type: integer
+              observedGeneration:
+                description: |-
+                  ObservedGeneration is the metadata.generation the node agent last
+                  reconciled. When it equals metadata.generation, status describes the
+                  current spec.
+                format: int64
+                type: integer
+              orphanedAt:
+                description: |-
+                  OrphanedAt is set when the controller first found no Node carrying
+                  this volume's identity, and cleared when one does again. The pool's
+                  orphanGracePeriod is counted from it.
+                format: date-time
+                type: string
+              phase:
+                description: Phase is the lifecycle position. See VolumePhase for
+                  the values.
+                enum:
+                - Pending
+                - Stamping
+                - Ready
+                - Failed
+                - Releasing
+                - Orphaned
+                - Retained
+                type: string
+              projectID:
+                description: |-
+                  ProjectID is the XFS project ID allocated to this volume from the
+                  pool's projectIDRange. Zero until allocated. This field, not the
+                  filesystem, is the record of the allocation.
+                format: int32
+                minimum: 0
+                type: integer
+              releasedAt:
+                description: |-
+                  ReleasedAt is set on a legacy cleanup record once the node agent has
+                  removed the directory, or left it in place because it carries the project
+                  ID of another LocalVolume on the node. Legacy garbage collection then
+                  deletes the stranded PV and removes the finalizer.
+                format: date-time
+                type: string
+              reservationBytes:
+                description: |-
+                  ReservationBytes is what this volume books against the pool:
+                  requestedBytes * 100 / overcommitPercent.
+                format: int64
+                type: integer
+              retainedAt:
+                description: |-
+                  RetainedAt is set while the volume's PersistentVolume is Released with
+                  nothing coming to delete it. It holds the PV's lastPhaseTransitionTime
+                  on clusters that record one (Kubernetes 1.29 and later) and the time
+                  the controller noticed otherwise. This field, not phase, says whether a
+                  volume is retained; the phase follows it one node reconcile later.
+                format: date-time
+                type: string
+              stampCompletedAt:
+                description: |-
+                  StampCompletedAt is when an adopted volume's walk finished. Unset means
+                  it has not, and enforcement cannot be applied yet. Never set on native
+                  volumes.
+                format: date-time
+                type: string
+              stampCursor:
+                description: |-
+                  StampCursor is where an interrupted adoption walk resumes: the last
+                  entry fully handled, relative to spec.path. Empty before the walk
+                  starts and after it completes.
+                maxLength: 4096
+                type: string
+              usedBytes:
+                description: |-
+                  UsedBytes is the bytes the project currently holds, read from XFS
+                  quota accounting on every reconcile. Partial while the phase is
+                  Stamping.
+                format: int64
+                type: integer
+              visitedInodes:
+                description: |-
+                  VisitedInodes counts the entries an adoption walk has stamped so far.
+                  A progress indicator only; the resume position is stampCursor.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

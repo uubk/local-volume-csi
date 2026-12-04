@@ -1,0 +1,382 @@
+{{- if .Values.crds.install }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+    helm.sh/resource-policy: keep
+  name: localvolumepools.localvolume.k8s.maxf.dev
+spec:
+  group: localvolume.k8s.maxf.dev
+  names:
+    kind: LocalVolumePool
+    listKind: LocalVolumePoolList
+    plural: localvolumepools
+    shortNames:
+    - lvpool
+    singular: localvolumepool
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.path
+      name: Path
+      type: string
+    - jsonPath: .spec.defaultQuotaMode
+      name: Mode
+      type: string
+    - jsonPath: .spec.exhaustion.outOfSpacePolicy
+      name: Out-Of-Space
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          LocalVolumePool is a directory on an XFS filesystem, on a set of nodes,
+          that volumes are carved out of. A StorageClass maps to exactly one pool
+          through its pool parameter. Pools are created by the administrator; the
+          driver serves nothing until one exists.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec is the pool's configuration.
+            properties:
+              adoption:
+                description: |-
+                  Adoption tunes the stamping walk for adopted volumes. Omit it to take
+                  every default.
+                properties:
+                  stampBudgetSeconds:
+                    default: 5
+                    description: |-
+                      StampBudgetSeconds is how long one reconcile pass may spend walking
+                      before it saves its cursor and yields to the other volumes on the
+                      node. Between 1 and 30. Raise it when a volume reports StampStalled.
+                      Defaults to 5. This is required because CSI volume creation has a timeout and could otherwise stall.
+                    format: int32
+                    maximum: 30
+                    minimum: 1
+                    type: integer
+                  stampInodesPerSecond:
+                    default: 1000
+                    description: |-
+                      StampInodesPerSecond caps how many entries the walk stamps per second
+                      so adoption does not starve the running workload of IOPS. Zero means
+                      unthrottled. Defaults to 1000, at which even a 100k-entry volume completes
+                      in under two minutes.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                type: object
+              capacityBytes:
+                default: 0
+                description: |-
+                  CapacityBytes caps how much the pool may book on each node. Defaults
+                  to 0, which uses the filesystem's size. Set it explicitly on every
+                  pool that shares a filesystem with another pool: a pool at 0 derives
+                  its limit from the whole filesystem and knows nothing of its
+                  siblings' bookings, so two such pools can together book twice what
+                  exists.
+                format: int64
+                minimum: 0
+                type: integer
+              defaultQuotaMode:
+                default: Enforce
+                description: |-
+                  DefaultQuotaMode is the quotaMode given to volumes this driver
+                  provisions. Adopted volumes always start in Account. Defaults to
+                  Enforce.
+                enum:
+                - Account
+                - Enforce
+                type: string
+              exhaustion:
+                default:
+                  highWaterPercent: 95
+                  lowWaterPercent: 85
+                  minTaintDurationSeconds: 300
+                  outOfSpacePolicy: Disabled
+                  poolEventThresholdsPercent:
+                  - 75
+                  - 90
+                  - 95
+                  volumeEventThresholdsPercent:
+                  - 75
+                  - 90
+                  - 95
+                  - 100
+                description: |-
+                  Exhaustion configures events and the out-of-space taint as the
+                  filesystem fills. Omit it to take every default.
+                properties:
+                  highWaterPercent:
+                    default: 95
+                    description: |-
+                      HighWaterPercent is the fullness at or above which the pool asks for
+                      the out-of-space taint and the node reports CapacityCritical. Defaults
+                      to 95.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                  lowWaterPercent:
+                    default: 85
+                    description: |-
+                      LowWaterPercent is the fullness at or below which the taint may be
+                      removed, once minTaintDurationSeconds has passed. Must be below
+                      highWaterPercent; the gap absorbs the writes that resume the moment the
+                      taint lifts, so it does not flap as easily. Defaults to 85.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                  minTaintDurationSeconds:
+                    default: 300
+                    description: |-
+                      MinTaintDurationSeconds is the shortest time the taint stays on the
+                      Node after it was applied, even if usage drops below lowWaterPercent
+                      sooner. Defaults to 300.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  outOfSpacePolicy:
+                    default: Disabled
+                    description: |-
+                      OutOfSpacePolicy selects what the controller does to the Node at
+                      highWaterPercent. Defaults to Disabled.
+                    enum:
+                    - Disabled
+                    - NoSchedule
+                    - NoExecute
+                    type: string
+                  poolEventThresholdsPercent:
+                    default:
+                    - 75
+                    - 90
+                    - 95
+                    description: |-
+                      PoolEventThresholdsPercent are the filesystem fullness levels at which
+                      a Warning event naming the top consumers is emitted on the Node. Empty
+                      means no per-pool events. Defaults to [75, 90, 95].
+                    items:
+                      format: int32
+                      type: integer
+                    type: array
+                  volumeEventThresholdsPercent:
+                    default:
+                    - 75
+                    - 90
+                    - 95
+                    - 100
+                    description: |-
+                      VolumeEventThresholdsPercent are the usage levels, as a percentage of
+                      the volume's own limits, at which a Warning event is emitted on the
+                      tenant's PersistentVolumeClaim. Empty means no per-volume events.
+                      Defaults to [75, 90, 95, 100].
+                    items:
+                      format: int32
+                      type: integer
+                    type: array
+                type: object
+                x-kubernetes-validations:
+                - message: lowWaterPercent must be below highWaterPercent, or the
+                    taint would apply and clear on the same reading
+                  rule: self.lowWaterPercent < self.highWaterPercent
+              inodeLimitPerGiB:
+                default: 0
+                description: |-
+                  InodeLimitPerGiB sets each volume's inode limit as inodes per GiB of
+                  requestedBytes. Defaults to 0, which derives the ratio from the
+                  filesystem on each node as min(inodesMax / sizeGiB / 2, 262144,
+                  maxInodeLimitPerGiB). How full the filesystem is does not change it.
+                  inodesMax and the ratio in use, effectiveInodeLimitPerGiB, are in
+                  LocalVolumeNode.status.pools[].
+                format: int64
+                minimum: 0
+                type: integer
+              inodeOversubscriptionWarnPercent:
+                default: 100
+                description: |-
+                  InodeOversubscriptionWarnPercent is the percentage of the inodes the
+                  filesystem can hold that the sum of volume inode limits may reach before
+                  the node reports InodeCapacityOversubscribed. A warning only; nothing
+                  is refused. Defaults to 100.
+                format: int32
+                minimum: 1
+                type: integer
+              legacyGCPolicy:
+                default: Retain
+                description: |-
+                  LegacyGCPolicy is what happens to Released local-path-provisioner PVs
+                  whose directory lies inside this pool. Defaults to Retain, which
+                  deletes nothing.
+                enum:
+                - Retain
+                - Delete
+                type: string
+              maxInodeLimitPerGiB:
+                default: 262144
+                description: |-
+                  MaxInodeLimitPerGiB caps inodeLimitPerGiB and the per-volume override
+                  a StorageClass may set. Defaults to 262144, one inode per 4 KiB.
+                format: int64
+                minimum: 1
+                type: integer
+              maxOvercommitPercent:
+                default: 100
+                description: |-
+                  MaxOvercommitPercent caps the overcommitPercent a PVC may request
+                  through the localvolume.k8s.maxf.dev/overcommit-percent annotation.
+                  Defaults to 100, which makes the annotation inert; raise it to let
+                  tenants overcommit up to this value.
+                format: int32
+                minimum: 100
+                type: integer
+              maxVolumesPerNode:
+                default: 0
+                description: |-
+                  MaxVolumesPerNode caps the number of volumes on each node, advertised
+                  to the scheduler through CSINode. Defaults to 0, which means no cap.
+                  Read when the node agent starts; changing it needs an agent restart.
+                format: int32
+                minimum: 0
+                type: integer
+              minInodesPerVolume:
+                default: 8192
+                description: |-
+                  MinInodesPerVolume is the smallest inode limit any volume receives, so
+                  small volumes stay usable. Defaults to 8192.
+                format: int64
+                minimum: 1
+                type: integer
+              nodeIdentityKey:
+                default: kubernetes.io/hostname
+                description: |-
+                  NodeIdentityKey is the Node label whose value identifies a node for
+                  this pool. It is the topology key on every PV, the value of
+                  LocalVolume.spec.nodeID, and what decides which agent owns a volume.
+                  Set a different key on clusters where hostnames do not survive node
+                  recreation. Defaults to kubernetes.io/hostname. Immutable.
+                type: string
+                x-kubernetes-validations:
+                - message: nodeIdentityKey is immutable
+                  rule: self == oldSelf
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: |-
+                  NodeSelector chooses the nodes that host this pool, by label equality.
+                  Empty, the default, selects every node the node agent runs on.
+                type: object
+              orphanGracePeriod:
+                default: 1h
+                description: |-
+                  OrphanGracePeriod is how long a volume must have been orphaned,
+                  counted from status.orphanedAt, before orphanPolicy Delete completes an
+                  already-requested deletion. A Go duration string such as 30m or 2h.
+                  Defaults to 1h.
+                type: string
+                x-kubernetes-validations:
+                - message: orphanGracePeriod must be a non-negative Go duration such
+                    as 1h or 30m
+                  rule: duration(self) >= duration('0s')
+              orphanPolicy:
+                default: Retain
+                description: |-
+                  OrphanPolicy is what happens to this pool's volumes when their node is
+                  gone. Defaults to Retain, which holds them until an operator decides.
+                enum:
+                - Retain
+                - Delete
+                type: string
+              path:
+                description: |-
+                  Path is the absolute path of the pool root on every selected node. It
+                  must already exist, be a directory on an XFS filesystem mounted with
+                  project quotas, and be mode 0700 owned by root; the node agent never
+                  creates or chmods it. It need not be a mount point. Immutable.
+                type: string
+                x-kubernetes-validations:
+                - message: path is immutable
+                  rule: self == oldSelf
+              projectIDRange:
+                description: |-
+                  ProjectIDRange is the range of XFS project IDs allocated to this pool's
+                  volumes. Required. May only be widened after creation, because a
+                  narrower range could exclude IDs already stamped on disk.
+                properties:
+                  end:
+                    description: |-
+                      End is the last ID in the range, inclusive. Must not be below start,
+                      and the range must hold at least maxVolumesPerNode IDs when that is
+                      set.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  start:
+                    description: Start is the first ID in the range, inclusive.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                required:
+                - end
+                - start
+                type: object
+                x-kubernetes-validations:
+                - message: projectIDRange may only widen; narrowing could exclude
+                    already-allocated IDs
+                  rule: self.start <= oldSelf.start && self.end >= oldSelf.end
+              reservedBytes:
+                default: 0
+                description: |-
+                  ReservedBytes is subtracted from the pool's allocatable capacity on
+                  every node: space kept free for other users of a shared filesystem,
+                  and headroom that keeps a nearly full XFS able to delete. Defaults to
+                  0.
+                format: int64
+                minimum: 0
+                type: integer
+            required:
+            - path
+            - projectIDRange
+            type: object
+            x-kubernetes-validations:
+            - message: path must be absolute
+              rule: self.path.startsWith('/')
+            - message: maxInodeLimitPerGiB must be at least inodeLimitPerGiB, otherwise
+                the clamp is inoperative
+              rule: '!has(self.inodeLimitPerGiB) || self.inodeLimitPerGiB == 0 ||
+                self.maxInodeLimitPerGiB >= self.inodeLimitPerGiB'
+            - message: projectIDRange.start must not exceed projectIDRange.end
+              rule: self.projectIDRange.start <= self.projectIDRange.end
+            - message: projectIDRange must hold at least maxVolumesPerNode IDs, or
+                a node reaches its volume cap only after project IDs have already
+                run out
+              rule: '!has(self.maxVolumesPerNode) || self.maxVolumesPerNode == 0 ||
+                (self.projectIDRange.end - self.projectIDRange.start + 1) >= self.maxVolumesPerNode'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+{{- end }}

@@ -1,0 +1,340 @@
+# Decoupled from release-please rather than called by it, so a failed
+# publish is re-runnable against the same tag without cutting a second
+# release to retry.
+#
+# WHAT ACTUALLY STARTS THIS, AND WHY IT IS NOT THE TAG. GitHub does not
+# start a workflow run from an event created with GITHUB_TOKEN -- the
+# recursion guard, whose only exceptions are workflow_dispatch and
+# repository_dispatch. release-please's tag and Release are API writes by
+# that token, so the `push` trigger below does NOT fire for them.
+# release-please.yml therefore dispatches this workflow explicitly once it
+# has created a release; that step, not this trigger, is the normal path.
+#
+# The `push` trigger is not dead code. A tag pushed by a person is a real
+# push event and does fire it -- that is how the v0.1.0 seed tag is cut,
+# and the only way a hand-cut tag publishes anything. The two paths
+# cannot both fire for one tag: a token-created tag fires neither trigger
+# and arrives by dispatch, a human-created tag fires only the push. The
+# concurrency group serialises them anyway if that ever stops being true.
+#
+# Every action is pinned to a commit, because this job can sign and publish as
+# this repository. Dependabot moves the commit and the version comment together.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'existing tag to publish, e.g. v0.2.0'
+        required: true
+
+# Serialised per tag, never cancelled. Two runs for one tag would race on
+# the `latest` image tag and on the chart's tag, and cancelling one
+# mid-publish leaves a signed index with no chart and no binaries beside
+# it -- a half-release that looks finished from the registry.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write      # create the Release, upload binaries
+  packages: write      # push images and the chart to GHCR
+  id-token: write      # cosign keyless signing via OIDC
+  attestations: write  # actions/attest-build-provenance
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-24.04
+    # Two cross-compiled multi-arch image builds, a chart push and four Go
+    # binaries. Generous, like ci.yml's ceilings: hitting it should always
+    # be a fault rather than a slow day.
+    timeout-minutes: 45
+    steps:
+      # `inputs.tag` is empty on a tag push (the inputs context is only
+      # populated for a dispatch), so the `||` falls through to the pushed
+      # ref, which is what checkout would have used anyway.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # $VERSION is the tag with its leading v stripped, and it is the ONLY
+      # version string used below: the image tags, the chart version and the
+      # appVersion all take it. Helm rejects a v-prefixed chart version, and
+      # the chart's image tag falls back to .Chart.AppVersion -- so if these
+      # two disagreed by a `v`, a default `helm install` would pull an image
+      # that does not exist.
+      - name: derive the version
+        id: v
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          # The trigger's `v*` glob matches vfoo, and stripping the v would
+          # then make "foo" a version: ko would publish .../controller:foo
+          # and move `latest` onto it, and only the chart step four steps
+          # later would notice, when helm refused to parse it. The gate
+          # belongs here, before the first thing is pushed. Build metadata
+          # (+build) is refused too: an image tag cannot contain a plus.
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "tag $TAG is not v<major>.<minor>.<patch>[-pre]; refusing to publish under it" >&2
+            exit 1
+          fi
+          # A pre-release never becomes `latest`, in the registry or on GitHub.
+          if [[ "$TAG" == *-* ]]; then
+            image_tags="${TAG#v}" prerelease=true
+          else
+            image_tags="${TAG#v},latest" prerelease=false
+          fi
+          # One redirect for both: two appends to the same file would be
+          # SC2129. (A comment line must not START with the linter's name,
+          # or it is parsed as a directive.)
+          {
+            echo "tag=$TAG"
+            echo "version=${TAG#v}"
+            echo "image_tags=$image_tags"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      # ko, cosign and helm all read the docker config this writes: ko and
+      # cosign through go-containerregistry's default keychain, helm because
+      # its own credential store falls back to Docker's
+      # (NewStoreWithFallbacks, helm v3.21 pkg/registry/client.go). There is
+      # deliberately no separate `helm registry login`.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # One command covers all three image requirements: two multi-arch
+      # indexes and an SPDX SBOM each. The SBOM flag is already ko's default
+      # and is passed explicitly so a future default change cannot silently
+      # drop it. --image-refs writes the by-digest references the signing
+      # and attestation steps below consume.
+      #
+      # image_tags carries `latest` as well as the version of a full release,
+      # so a workflow_dispatch re-run of an OLD tag moves `latest` backwards.
+      # That is the right trade for the case this exists for -- retrying the
+      # newest release's failed publish -- but it is a real edge, so
+      # re-publishing an older tag is something to do deliberately.
+      #
+      # The annotations exist so GHCR links each package back to this
+      # repository; without them the packages are orphans in the owner's
+      # namespace. GitHub documents a config LABEL for this. An ANNOTATION is
+      # the OCI place for it, and the only one that lands on the multi-arch
+      # index rather than on each child image.
+      - name: build and push the images
+        env:
+          KO_DOCKER_REPO: ghcr.io/uubk/local-volume-csi
+          IMAGE_TAGS: ${{ steps.v.outputs.image_tags }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # NOT github.sha, which is wrong on both of this workflow's paths:
+          # on a dispatch it is the ref the run was dispatched FROM rather
+          # than the tag checked out above, and on a push of an ANNOTATED
+          # tag -- which is what the seed tag now is -- it is the tag
+          # object's SHA, not a commit at all. Ask the checkout instead.
+          REVISION=$(git rev-parse 'HEAD^{commit}')
+          go tool ko build ./cmd/controller ./cmd/node-agent \
+            --platform=linux/amd64,linux/arm64 \
+            --base-import-paths \
+            --tags="$IMAGE_TAGS" \
+            --sbom=spdx \
+            --image-annotation "org.opencontainers.image.source=$SOURCE" \
+            --image-annotation "org.opencontainers.image.revision=$REVISION" \
+            --image-annotation "org.opencontainers.image.licenses=Apache-2.0" \
+            --image-label "org.opencontainers.image.source=$SOURCE" \
+            --image-label "org.opencontainers.image.revision=$REVISION" \
+            --image-label "org.opencontainers.image.licenses=Apache-2.0" \
+            --image-refs=image-refs.txt
+          echo "--- pushed ---"
+          cat image-refs.txt
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Keyless: the signature is bound to this workflow's OIDC identity,
+      # so there is no key to store or rotate. An SBOM nobody signed proves
+      # little, which is why this is not optional.
+      #
+      # Every line, not just the two index digests. ko records one reference
+      # per published entity -- for a multi-platform build that is the index
+      # AND each manifest under it -- so this loop signs six things for two
+      # commands, which is what `cosign sign --recursive` would have done
+      # over each index anyway.
+      - name: sign the images
+        run: |
+          set -euo pipefail
+          while read -r ref; do
+            [ -n "$ref" ] || continue
+            # </dev/null so the child cannot eat the loop's own input.
+            # --yes should already mean cosign never reads stdin, but a
+            # command in a `while read` loop that swallows one line is the
+            # classic way a loop silently processes half its list.
+            cosign sign --yes "$ref" </dev/null
+          done < image-refs.txt
+
+      # The provenance subject is ONE image each, named and by digest.
+      #
+      # By digest rather than through the action's subject-checksums input,
+      # which is what the archives use further down: ko's --image-refs file
+      # is a list of `repository@sha256:hex` references, and
+      # subject-checksums wants a sha256sum-style `hex  name` file, so
+      # those two shapes cannot be wired straight together. A registry
+      # subject also wants push-to-registry and a fully qualified name,
+      # which the checksums form has nowhere to carry.
+      #
+      # WHICH LINE IS THE INDEX. ko's recorder walks the published entity
+      # with cosign's oci/walk, whose Map is documented to visit an index
+      # BEFORE its children, and writes each digest in that order
+      # (ko v0.19.1 pkg/publish/recorder.go). So the first line for a given
+      # repository is the multi-arch index -- the digest a `docker pull` of
+      # the tag resolves to, and the only one worth attesting. If that order
+      # ever changes, the attestation silently covers one architecture's
+      # manifest instead of the index, and `gh attestation verify` against
+      # the published tag fails.
+      - name: pick out each image's index digest
+        id: digests
+        env:
+          REPO: ghcr.io/uubk/local-volume-csi
+        run: |
+          set -euo pipefail
+          # Output names cannot carry a hyphen: `steps.x.outputs.node-agent`
+          # parses as a subtraction in an expression, not a property.
+          for image in controller node-agent; do
+            ref=$(grep -m1 "^$REPO/$image@" image-refs.txt) || ref=""
+            if [ -z "$ref" ]; then
+              echo "no published reference for $image; ko wrote:" >&2
+              cat image-refs.txt >&2
+              exit 1
+            fi
+            echo "${image//-/_}_digest=${ref#*@}"
+          done >> "$GITHUB_OUTPUT"
+
+      # push-to-registry puts the provenance in GHCR beside the cosign
+      # signature, not only in GitHub's attestation store. Anyone reaching
+      # for cosign or oras looks at the registry first, and the credentials
+      # are already here from the login step. It is what makes subject-name
+      # have to be the fully qualified image name, which it is.
+      - name: attest the controller image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/uubk/local-volume-csi/controller
+          subject-digest: ${{ steps.digests.outputs.controller_digest }}
+          push-to-registry: true
+
+      - name: attest the node-agent image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/uubk/local-volume-csi/node-agent
+          subject-digest: ${{ steps.digests.outputs.node_agent_digest }}
+          push-to-registry: true
+
+      # --version and --app-version take the same value, which is what makes
+      # the chart's empty `tag:` resolve to the image built above.
+      #
+      # The chart is a GHCR package of its own, beside the two images. A new
+      # package is private until its visibility is changed by hand.
+      #
+      # helm writes its push progress -- including the pushed manifest's
+      # digest -- to STDERR, not stdout (ClientOptWriter(os.Stderr), helm
+      # v3.21 pkg/registry/client.go), so the capture folds stderr in and
+      # then fails loudly rather than signing an empty reference if the
+      # format ever changes.
+      - name: package, push and sign the chart
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          go tool helm package deploy/charts/local-volume-csi \
+            --version "$VERSION" --app-version "$VERSION" --destination dist
+          go tool helm push "dist/local-volume-csi-$VERSION.tgz" \
+            oci://ghcr.io/uubk/charts 2>&1 | tee helm-push.log
+          digest=$(sed -n 's/^Digest: *//p' helm-push.log | tail -n 1)
+          if [ -z "$digest" ]; then
+            echo "helm push printed no 'Digest:' line; the chart cannot be signed by digest" >&2
+            exit 1
+          fi
+          cosign sign --yes "ghcr.io/uubk/charts/local-volume-csi@$digest"
+
+      # lv-preflight is an operator-side tool run from a laptop against the
+      # operator's own kubeconfig -- deliberately not an image. Shipping
+      # built binaries is the only way an operator gets it without a Go
+      # toolchain.
+      #
+      # The ldflags mirror the Makefile's lv-preflight target rather than
+      # calling it: that target hardcodes bin/lv-preflight as its output and
+      # builds one platform, and this needs four archives with distinct
+      # names.
+      #
+      # CGO_ENABLED=0 is NOT redundant, and it is the one line here the
+      # Makefile has no equivalent of. Three of these four are cross
+      # compiles, where the toolchain disables cgo on its own; the fourth,
+      # linux/amd64, is native on this runner, so cgo is on by default and
+      # net's resolver would link the binary against the runner image's
+      # glibc. One archive out of four would then refuse to start on
+      # anything older -- or on musl -- which is a miserable thing to
+      # discover from a download.
+      - name: build the lv-preflight binaries
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${platform%/*}; arch=${platform#*/}
+            GOOS="$os" GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=$VERSION" \
+              -o "lv-preflight" ./cmd/lv-preflight
+            tar -czf "dist/lv-preflight_${VERSION}_${os}_${arch}.tar.gz" lv-preflight
+            rm lv-preflight
+          done
+          cd dist && sha256sum lv-preflight_*.tar.gz > "sha256sums.txt"
+
+      # THE ARCHIVES WERE THE ONLY UNATTESTED ARTIFACT. Both images are
+      # signed and attested by digest above and the chart is signed by
+      # digest below, so until this step the four tarballs an operator
+      # actually downloads and runs against their own cluster were the one
+      # thing in the release with nothing to verify them against.
+      #
+      # subject-checksums reads exactly the file the step above just wrote:
+      # `hex  name`, one line per archive, which is the shape the image
+      # steps could not produce and the reason they attest by digest
+      # instead. One step therefore covers all four. The names it records
+      # are the archive basenames, because that step wrote the file from
+      # inside dist/ -- which is also how they are uploaded, so
+      # `gh attestation verify lv-preflight_X_linux_amd64.tar.gz` matches a
+      # downloaded file by name and digest.
+      #
+      # No push-to-registry, unlike the two image attestations: these
+      # subjects are files on a Release, not manifests in a registry, and
+      # there is nothing to attach them to there.
+      - name: attest the lv-preflight archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/sha256sums.txt
+
+      # release-please creates the Release and the tag together, so on the
+      # normal path the Release already exists by the time this job starts.
+      # It does NOT exist for a tag pushed by hand, which fires this workflow
+      # too, and `gh release upload` against a missing release is a hard error. Creating one is cheaper than failing after everything
+      # else has already published.
+      - name: attach the binaries to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.v.outputs.tag }}
+          PRERELEASE: ${{ steps.v.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --title "$TAG" --notes "Artifacts for $TAG." --prerelease="$PRERELEASE"
+          gh release upload "$TAG" dist/lv-preflight_*.tar.gz dist/sha256sums.txt --clobber

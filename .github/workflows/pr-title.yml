@@ -1,0 +1,58 @@
+# The PR title becomes the squashed commit subject, which release-please
+# parses into the changelog. A title with no recognised Conventional
+# Commit type is not an error anywhere else -- it simply never appears in
+# a release's notes -- so this is a gate rather than a convention.
+name: pr-title
+
+on:
+  # pull_request_target, not pull_request, so the check also runs on PRs
+  # from forks. This is safe here for one specific reason: the job never
+  # checks out the pull request's code. It reads the title from the event
+  # payload and nothing else. Do not add a checkout step to this file.
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  conventional-subject:
+    name: conventional commit subject
+    runs-on: ubuntu-24.04
+    # A ceiling, not a budget -- the same rule ci.yml and release.yml
+    # carry, and the reason it is 5 rather than 30: this job starts a
+    # runner, reads a string out of the event payload and stops. Anything
+    # slower than a couple of minutes is a stuck action, not a slow day,
+    # and GitHub's default would hold the runner for six hours.
+    timeout-minutes: 5
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            refactor
+            docs
+            test
+            build
+            ci
+            chore
+            revert
+          # Scopes stay free-form: this repository already uses numeric
+          # subsystem scopes such as fix(10) alongside named ones such as
+          # refactor(swap), and an allow-list would need editing for every
+          # new subsystem.
+          requireScope: false
+          # Reject a capitalised subject, so the changelog reads
+          # consistently. `{subject}` is interpolated by the action.
+          subjectPattern: ^(?![A-Z]).+$
+          subjectPatternError: |
+            The subject "{subject}" must start with a lowercase letter.
+            The title becomes the commit subject and the changelog entry.

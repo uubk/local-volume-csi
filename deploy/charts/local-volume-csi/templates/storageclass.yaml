@@ -1,0 +1,21 @@
+{{- if .Values.storageClass.enabled }}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ .Values.storageClass.name }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+  {{- if .Values.storageClass.isDefaultClass }}
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+  {{- end }}
+provisioner: localvolume.k8s.maxf.dev
+reclaimPolicy: {{ .Values.storageClass.reclaimPolicy }}
+allowVolumeExpansion: true
+# The hard guarantee -- a pod lands on the node holding its volume --
+# depends on binding waiting for a scheduled consumer, so CreateVolume
+# learns the node from the CO's topology rather than choosing one.
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  pool: {{ .Values.storageClass.pool }}
+{{- end }}

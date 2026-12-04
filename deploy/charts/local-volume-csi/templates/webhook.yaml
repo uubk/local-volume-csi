@@ -1,0 +1,99 @@
+{{- if .Values.webhook.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  # This name is what --webhook-config-name must match, and what the
+  # controller's cache is field-restricted to.
+  name: {{ include "local-volume-csi.fullname" . }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+  {{- if .Values.webhook.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "local-volume-csi.fullname" . }}-webhook
+  {{- end }}
+# NOTE ON INSTALL ORDERING, measured against helm v3.21.4. Neither LocalVolumePool nor
+# ValidatingWebhookConfiguration appears in helm's InstallOrder, so unknown kinds sort
+# last and alphabetically by kind — "L" before "V" — and a fresh `helm install` cannot
+# deadlock on its own guard. That is an accident of the alphabet, not a guarantee.
+#
+# ON UNINSTALL the alphabet stops helping: helm deletes Service and Deployment, both
+# known kinds, before this unknown-kind tail, so the webhook Service is already gone
+# when the pool delete is attempted and failurePolicy: Fail refuses it whether or not
+# any volume references the pool. Runbook: delete this object BEFORE `helm uninstall`.
+webhooks:
+  # Deleting a LocalVolume is the explicit "destroy this data" action. DELETE only, and
+  # at failurePolicy: Fail deliberately: finalizer removal by the node agent is an
+  # UPDATE and must never be refused, so adding UPDATE here would put every node-agent
+  # write behind a webhook that must then never be down. The adoption transition entry
+  # below does match UPDATE and CREATE, but it is separate and runs at Ignore.
+  - name: localvolumes.localvolume.k8s.maxf.dev
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    timeoutSeconds: 10
+    rules:
+      - apiGroups: ["localvolume.k8s.maxf.dev"]
+        apiVersions: ["v1alpha1"]
+        operations: ["DELETE"]
+        resources: ["localvolumes"]
+        scope: Cluster
+    clientConfig:
+      # NO caBundle here, deliberately: a field absent from the rendered manifest is
+      # one helm's three-way merge never manages, so `helm upgrade` cannot blank what
+      # the controller wrote.
+      service:
+        name: {{ include "local-volume-csi.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-localvolume-k8s-maxf-dev-v1alpha1-localvolume
+  # A SEPARATE entry rather than folding CREATE and UPDATE into the rule above, at
+  # failurePolicy: Ignore rather than Fail. Widening the existing entry would put every
+  # LocalVolume metadata write and every create behind the webhook — the node agent's
+  # finalizer and label writes are plain Updates, and CSI provisioning IS a create — so
+  # an outage would stop provisioning rather than only deletion.
+  #
+  # CREATE is here because CEL cannot close this hole at the 1.27 floor: the only rule
+  # form that fires on CREATE re-evaluates the new object on every write, so it refuses
+  # the legitimate Account -> Enforce transition just as readily. optionalOldSelf would
+  # express the distinction and needs 1.30.
+  #
+  # This entry is the legible synchronous error, not the guarantee: the node agent's
+  # own invariant refuses to apply a limit an adopted volume is not meeting regardless
+  # of what any webhook decided, and it runs where the mutation happens.
+  - name: localvolumes-adoption.localvolume.k8s.maxf.dev
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Ignore
+    matchPolicy: Equivalent
+    timeoutSeconds: 10
+    rules:
+      - apiGroups: ["localvolume.k8s.maxf.dev"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["localvolumes"]
+        scope: Cluster
+    clientConfig:
+      service:
+        name: {{ include "local-volume-csi.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-localvolume-k8s-maxf-dev-v1alpha1-localvolume
+  # Pool nesting is inherently cross-object; the pool delete guard stops
+  # a pool's volumes being orphaned on a disk nothing is watching.
+  - name: localvolumepools.localvolume.k8s.maxf.dev
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    timeoutSeconds: 10
+    rules:
+      - apiGroups: ["localvolume.k8s.maxf.dev"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["localvolumepools"]
+        scope: Cluster
+    clientConfig:
+      service:
+        name: {{ include "local-volume-csi.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-localvolume-k8s-maxf-dev-v1alpha1-localvolumepool
+{{- end }}

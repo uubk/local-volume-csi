@@ -1,0 +1,44 @@
+# Chart values for the e2e install. The pool is enabled here and
+# nowhere else: this is the one place a path is known to be an XFS
+# prjquota mount, because hack/lima-k3s.yaml created it.
+
+# crds.install=true so Helm owns and upgrades the CRDs, exactly what the chart
+# README promises for this flag; a values file is what makes it survive every upgrade.
+crds:
+  install: true
+
+images:
+  controller:
+    repository: local-volume/controller
+    tag: dev
+    pullPolicy: IfNotPresent
+  nodeAgent:
+    repository: local-volume/node-agent
+    tag: dev
+    pullPolicy: IfNotPresent
+
+controller:
+  # One replica, not the chart's two. A single-node k3s VM can run both, but the
+  # second only waits for a lease it will not win while doubling every run's startup
+  # time. The two-replica arrangement is asserted at render time in test/deploy.
+  replicas: 1
+  pdb:
+    minAvailable: 0
+
+node:
+  # 10s, not the 60s default. Usage figures, CapacityCritical and the exhaustion
+  # events follow this cadence and the suite waits on it dozens of times; every one of
+  # those waits is an upper bound, so a shorter period only moves them earlier.
+  # test/deploy asserts both are set and shorter than the default.
+  resyncPeriod: 10s
+  volumeResyncPeriod: 10s
+
+pool:
+  enabled: true
+  name: default
+  path: /var/lib/local-volume
+
+storageClass:
+  enabled: true
+  name: local-path
+  pool: default

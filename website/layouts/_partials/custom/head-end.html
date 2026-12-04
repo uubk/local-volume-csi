@@ -1,0 +1,7 @@
+{{- /* Hextra's head-end slot. Loads the Mermaid lightbox on every page:
+     the script does nothing on a page without diagrams, and gating it on
+     the page store would race the content render that sets hasMermaid. */ -}}
+{{- with resources.Get "js/mermaid-lightbox.js" -}}
+  {{- $js := . | minify | fingerprint -}}
+  <script defer src="{{ $js.RelPermalink }}" integrity="{{ $js.Data.Integrity }}" crossorigin="anonymous"></script>
+{{- end -}}

@@ -1,0 +1,275 @@
+# values.yaml -- the deployment's entire configuration surface. Every value here that
+# contradicts a BINARY default is set explicitly and asserted in test/deploy.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# CRDs render from templates/crds rather than from Helm's crds/ directory, which is
+# what lets this flag exist at all: Helm installs a crds/ directory exactly once and
+# never upgrades or deletes it, so there was nothing to gate and no way to carry a
+# schema change. As templates, crds.install=true makes `helm upgrade` update them like
+# any other resource.
+#
+# THE DEFAULT IS false -- OPT IN, the cert-manager convention -- because the failure
+# modes are not symmetrical. Installing CRDs that something else already owns is the
+# one that hurts: a GitOps reconciler, a cluster admin or an earlier `kubectl apply`
+# leaves them without Helm's ownership metadata, and the install then dies on
+# "invalid ownership metadata ... missing key app.kubernetes.io/managed-by" having
+# created nothing. Defaulting off means that install simply works, and the cluster
+# that wants Helm to own its CRDs says so once, deliberately.
+#
+# --set crds.install=true MUST BE REPEATED ON EVERY UPGRADE. Helm does not carry a
+# --set forward, so an upgrade that omits it renders no CRDs; helm.sh/resource-policy:
+# keep stops them being DELETED, but the release quietly stops owning them and adding
+# the flag back later hits the ownership error above. A values file avoids the whole
+# question -- see the chart README.
+#
+# THE COST OF TEMPLATING, AND IT BITES EXACTLY ONCE: a templated CRD is created in the
+# same pass as the LocalVolumePool this chart renders when pool.enabled=true, and Helm
+# resolves the REST mapping for EVERY manifest in that pass before creating any of
+# them. So `helm install --set crds.install=true --set pool.enabled=true` into a
+# cluster that has never had these CRDs fails with "resource mapping not found for
+# kind LocalVolumePool" and creates nothing. Install once with the pool disabled --
+# the default -- and enable it on the upgrade. Leaving crds.install at its default and
+# applying config/crd/bases with kubectl first sidesteps it too, in one install --
+# which is NOT what `make e2e-deploy` does: test/e2e/values.yaml sets crds.install=true,
+# so the e2e takes the two-step install and Helm owns its CRDs.
+#
+# Each CRD carries helm.sh/resource-policy: keep, from a marker in api/v1alpha1, so
+# `helm uninstall` leaves the CRDs and every LocalVolume object in place.
+crds:
+  install: false
+
+# csiDriver describes what the driver IS rather than anything adjustable; it lives in
+# values so the generated base and the chart cannot disagree.
+csiDriver:
+  # attachRequired false: we run no external-attacher.
+  attachRequired: false
+  # podInfoOnMount true: the node service needs namespace/name/uid.
+  podInfoOnMount: true
+  # storageCapacity true: the scheduler consults CSIStorageCapacity.
+  storageCapacity: true
+  # fsGroupPolicy is IGNORED once VOLUME_MOUNT_GROUP is advertised. Declared anyway as
+  # an honest statement of intent.
+  fsGroupPolicy: File
+  # Persistent ONLY. Adding Ephemeral would advertise inline volumes this driver does
+  # not implement, and kubelet would call NodePublishVolume for a volume never created.
+  volumeLifecycleModes:
+    - Persistent
+
+images:
+  controller:
+    repository: ghcr.io/uubk/local-volume-csi/controller
+    # Empty on purpose: the templates fall back to .Chart.AppVersion, so
+    # `helm package --app-version X` sets the chart version and both image
+    # tags in one place. `make images` still builds and locally loads a
+    # dev-tagged image under a different repository, and
+    # test/e2e/values.yaml overrides both repository and tag fields, so
+    # the local build-and-load loop is unaffected by this default.
+    tag: ""
+    pullPolicy: IfNotPresent
+  nodeAgent:
+    repository: ghcr.io/uubk/local-volume-csi/node-agent
+    tag: ""
+    pullPolicy: IfNotPresent
+
+# Sidecar images. These tags are validated by the e2e install, not by any render-time
+# check: a bad tag is an ImagePullBackOff and a bad flag is a CrashLoopBackOff.
+sidecars:
+  provisioner:
+    repository: registry.k8s.io/sig-storage/csi-provisioner
+    tag: v6.4.1
+    resources:
+      requests:
+        cpu: 5m
+        memory: 32Mi
+  resizer:
+    repository: registry.k8s.io/sig-storage/csi-resizer
+    tag: v2.3.1
+    resources:
+      requests:
+        cpu: 5m
+        memory: 32Mi
+  nodeDriverRegistrar:
+    repository: registry.k8s.io/sig-storage/csi-node-driver-registrar
+    tag: v2.18.1
+
+controller:
+  # Two replicas, because this controller owns the out-of-space taint and its removal.
+  # A single replica dying while a node is tainted turns a restart into a stuck node.
+  replicas: 2
+  # MUST be true; the binary defaults it to false.
+  leaderElection: true
+  pdb:
+    minAvailable: 1
+  metricsPort: 8080
+  probePort: 8081
+  # Without the webhook this serves, pool writes and LocalVolume deletes are refused, so
+  # it must not be the first pod evicted or preempted.
+  priorityClassName: system-cluster-critical
+  # Requests and no limits: what the caches hold grows with the cluster.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+  # These two satisfy the "restricted" Pod Security Standard. The container one applies
+  # to the sidecars too. fsGroup is what lets all three containers use the CSI socket,
+  # and runAsUser is needed because the sidecar images default to root.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  # How old a node's published status may be before the node counts as not reporting
+  # and gets no new volumes. Keep it at three times node.resyncPeriod or more. Empty
+  # passes no flag, so the binary's default (3m) governs.
+  nodeStatusMaxAge: ""
+  nodeSelector: {}
+  tolerations: []
+
+provisioner:
+  # Supplies the PVC name and namespace. Without it every descriptor carries a null
+  # claim and nothing reports it.
+  extraCreateMetadata: true
+  # Writes the CSIStorageCapacity objects the scheduler consults.
+  enableCapacity: true
+  # Walks pod -> ReplicaSet -> Deployment, so capacity objects are garbage-collected
+  # with the release.
+  capacityOwnerrefLevel: 2
+
+node:
+  # Under kubelet disk-pressure eviction the agent must not be evicted, or the node
+  # loses the only component that can report capacity or reclaim space.
+  priorityClassName: system-node-critical
+  # The DaemonSet controller auto-tolerates the well-known node-condition taints but NOT
+  # arbitrary custom ones. Without the first entry, enabling NoExecute evicts our own
+  # agent and the recovery loop deadlocks.
+  tolerations:
+    - key: localvolume.k8s.maxf.dev/out-of-space
+      operator: Exists
+    - key: node.kubernetes.io/disk-pressure
+      operator: Exists
+      effect: NoSchedule
+
+  # Where kubelet keeps plugin sockets. Only change for a non-default kubelet root-dir.
+  kubeletDir: /var/lib/kubelet
+
+  # How often the agent re-reads pool capacity and each volume's usage. Usage figures,
+  # CapacityCritical and the exhaustion events follow this cadence. Empty passes no
+  # flag, so the binary's default (60s) governs. Raising resyncPeriod past a third of
+  # controller.nodeStatusMaxAge means raising that too, or nodes count as not reporting
+  # between two updates and volumes are refused.
+  resyncPeriod: ""
+  volumeResyncPeriod: ""
+
+  # The agent reaches every pool through one mount of the host's root filesystem at
+  # /host (mountPropagation: HostToContainer, so a filesystem mounted on the node after
+  # the agent started is visible too) and resolves every LocalVolumePool and LocalVolume
+  # path under it (--host-root). Nothing here needs to know a pool's path in advance,
+  # and a pool can be created at any path after install.
+
+  # The projection files. These MUST point under the host root mount at /host: the
+  # binary defaults write into the container's own filesystem, succeed every time, and
+  # leave `xfs_quota` on the host seeing nothing. (They are written by rename onto a
+  # directory mount, which is why a per-file hostPath would fail with EBUSY.)
+  projectsPath: /host/etc/projects
+  projidPath: /host/etc/projid
+
+  metricsPort: 8080
+  probePort: 8081
+  resources: {}
+
+  # Optional. An agent on a node that no pool selects serves nothing and says so, so
+  # narrowing this only saves a pod per node that will never host volumes.
+  #
+  # If you set it, cover every node pool.nodeSelector below selects — a pool selecting
+  # nodes the DaemonSet does not cover has no agent to report it.
+  nodeSelector: {}
+  # A full affinity passthrough, for selections a label equality map cannot express.
+  affinity: {}
+
+# The StorageClass ships ENABLED, reusing the name of the system being replaced — so
+# installing into a cluster that already has one FAILS, which is the correct loud
+# outcome for an unplanned migration.
+storageClass:
+  enabled: true
+  name: local-path
+  # The class-to-pool mapping is explicit and 1:1. This must name a pool that exists,
+  # or every provision returns PoolNotFound.
+  pool: default
+  reclaimPolicy: Delete
+  isDefaultClass: false
+
+# The pool ships DISABLED: spec.path names a real filesystem on real machines and the
+# agent hard-errors on anything that is not an XFS mount with project quotas, so a
+# default path would provision somewhere the operator did not choose. Enabling it is
+# the whole second step of an install: the agent reaches the path through its host
+# root mount, so nothing else has to be told about it.
+pool:
+  enabled: false
+  name: default
+  path: /var/lib/local-volume
+  # Which nodes host this pool. Empty selects ALL of them, which is only correct when
+  # every node carries the filesystem at pool.path.
+  nodeSelector: {}
+  # 0 means "derive from the filesystem" for both of these.
+  capacityBytes: 0
+  inodeLimitPerGiB: 0
+  # Delete lets this driver collect legacy PersistentVolumes that local-path-provisioner
+  # left stranded, INCLUDING removing their directories. Leave it at Retain unless you
+  # have read the migration runbook.
+  legacyGCPolicy: Retain
+  # A volume whose node object no longer exists reads phase Orphaned either way; Delete
+  # additionally lets an ALREADY REQUESTED deletion complete once orphanGracePeriod has
+  # passed, by removing the finalizer no node will ever clear. It deletes nothing itself.
+  orphanPolicy: Retain
+  # Counted from the moment the volume was marked, not from a policy change. ALWAYS a
+  # duration string (1h, 30m, 90s): a bare number renders as an integer and is refused.
+  orphanGracePeriod: 1h
+  # These are the CRD's own defaults, said out loud and pinned equal to them by
+  # test/deploy. Disabled means events, the CapacityCritical condition and the
+  # gauges only; NoSchedule taints the node at highWaterPercent and clears once every
+  # pool is at or below lowWaterPercent and the minimum duration has passed; NoExecute
+  # additionally evicts non-tolerating pods. The two threshold lists are the levels at
+  # which a Warning is emitted on the tenant's PVC and on the Node.
+  exhaustion:
+    outOfSpacePolicy: Disabled
+    highWaterPercent: 95
+    lowWaterPercent: 85
+    minTaintDurationSeconds: 300
+    volumeEventThresholdsPercent: [75, 90, 95, 100]
+    poolEventThresholdsPercent: [75, 90, 95]
+  projectIDRange:
+    start: 100000
+    end: 199999
+
+# The admission webhook ships ENABLED: a guard that defaults off is a guard nobody has.
+#
+# failurePolicy is NOT a value. It is settled at Fail, which is safe because the webhook
+# is co-located with the controller. The cost is still real and worth naming: nothing
+# in the driver ever writes a LocalVolumePool, so pool writes are always an operator or
+# a GitOps reconciler — exactly what is in flight while the controller is down.
+#
+# BREAK-GLASS: delete the ValidatingWebhookConfiguration. The controller patches
+# caBundle onto it but never re-creates it, so the deletion holds until the next
+# `helm upgrade`.
+webhook:
+  enabled: true
+  # Container port. The Service always publishes 443, because that is what an apiserver
+  # dials when clientConfig.service names no port.
+  port: 9443
+  certManager:
+    # OFF by default, because a storage driver may well be installed before cert-manager
+    # exists in a new cluster. When true the chart renders an Issuer and Certificate and
+    # the controller stops generating its own, which also buys rotation with hot reload.
+    enabled: false
+    # Renewal lead time. Ignored unless certManager.enabled.
+    duration: 8760h    # 1 year
+    renewBefore: 720h  # 30 days

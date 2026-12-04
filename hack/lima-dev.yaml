@@ -1,0 +1,45 @@
+# hack/lima-dev.yaml — Linux VM with XFS tooling for integration tests.
+# Arch follows the host, so this is arm64 on Apple Silicon.
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img"
+    arch: "x86_64"
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: "aarch64"
+
+mounts:
+  - location: "~/sources/local-volume"
+    writable: true
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      apt-get update
+      apt-get install -y xfsprogs quota build-essential curl
+
+      # Go comes from upstream, NOT from apt. Ubuntu 24.04 ships Go 1.22,
+      # which cannot build a module declaring a newer toolchain — and a guest
+      # toolchain that merely "works" while differing from the host's is how
+      # you get failures that reproduce in only one place. Keep this pinned to
+      # the same version the host develops with.
+      GO_VERSION=1.26.11
+      ARCH=$(dpkg --print-architecture)
+      curl -fsSLO "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz"
+      rm -rf /usr/local/go
+      tar -C /usr/local -xzf "go${GO_VERSION}.linux-${ARCH}.tar.gz"
+      rm -f "go${GO_VERSION}.linux-${ARCH}.tar.gz"
+      echo 'export PATH=/usr/local/go/bin:$PATH' > /etc/profile.d/go.sh
+      chmod +x /etc/profile.d/go.sh
+
+      # Preconditions this VM exists to satisfy. Fail loudly at provision
+      # time rather than leaving a subtly useless VM behind: quotactl_fd
+      # needs kernel >= 5.14, and XFS quota support must be compiled in.
+      KERNEL_RELEASE=$(uname -r)
+      KERNEL_VERSION=${KERNEL_RELEASE%%-*}
+      if ! printf '%s\n%s\n' "5.14" "$KERNEL_VERSION" | sort -C -V; then
+        echo "kernel $KERNEL_RELEASE is older than 5.14, which quotactl_fd requires" >&2
+        exit 1
+      fi
+      grep -q '^CONFIG_XFS_QUOTA=y' "/boot/config-$(uname -r)"
+      /usr/local/go/bin/go version

@@ -1,0 +1,56 @@
+name: Bug report
+description: Something behaves differently from what it documents
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please include the driver version and the output of
+        `bin/lv-preflight` if you can run it. Most cluster-side problems
+        are visible in its report.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you observed, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The PVC, StorageClass and pool involved, if relevant.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: A release tag, or the commit SHA if built from source.
+    validations:
+      required: true
+  - type: input
+    id: kubernetes
+    attributes:
+      label: Kubernetes version
+      description: The output of `kubectl version`.
+    validations:
+      required: true
+  - type: textarea
+    id: node
+    attributes:
+      label: Node environment
+      description: |
+        Kernel version (`uname -r`), the pool's filesystem and mount
+        options (`findmnt /var/lib/local-volume`), and whether project
+        quota is on (`xfs_quota -x -c 'state -p' <pool>`).
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Controller or node-agent logs. Rendered as a code block.
+      render: text
+    validations:
+      required: false

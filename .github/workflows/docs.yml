@@ -1,0 +1,82 @@
+# Builds on every PR that touches the site or its sources, and deploys
+# only from main. The split matters: a Pages deployment is a publish, so a
+# fork PR that could deploy would rewrite the live site.
+#
+# The path list also has to cover the API reference's *generator*, not
+# just its output: hack/splitapidocs and hack/crd-ref-docs.yaml decide
+# what `make docs-api` writes under website/content/docs/api, and
+# config/crd/bases and the Makefile recipe itself feed the same command.
+# A PR touching only one of those (a dependabot bump of crd-ref-docs,
+# say) changes what the generated page would be without touching
+# website/** or api/** itself, so without these paths verify-docs never
+# runs on it -- it merges stale, then reds on the next unrelated
+# website/** PR, where it looks like that PR's fault.
+name: docs
+
+on:
+  pull_request:
+    paths: ['website/**', 'api/**', 'deploy/**', 'hack/splitapidocs/**', 'hack/crd-ref-docs.yaml', 'config/crd/bases/**', 'Makefile', '.github/workflows/docs.yml']
+  push:
+    branches: [main]
+    paths: ['website/**', 'api/**', 'deploy/**', 'hack/splitapidocs/**', 'hack/crd-ref-docs.yaml', 'config/crd/bases/**', 'Makefile', '.github/workflows/docs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: docs-${{ github.ref }}
+  # Never cancel a push-to-main run: deploy is a live Pages publish, and
+  # GitHub's own guidance is that an in-progress production deployment
+  # should not be cancelled out from under itself. Two quick merges to
+  # main must queue, not race -- ci.yml uses the same idiom for the same
+  # reason (cancel a superseded PR build, never a push to main).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3.3.0
+        with:
+          # Keep in step with HUGO_VERSION in the Makefile.
+          hugo-version: '0.166.0'
+          extended: true
+      # The generated API reference is diff-guarded like the CRDs and the
+      # chart renders: a kubebuilder marker changed without regenerating
+      # must not merge. This is the first workflow to run verify-docs at
+      # all -- ci.yml's verify-generated does not cover website/.
+      - run: make verify-docs
+      - run: make docs-build
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: website/public
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # Not in build: actions/configure-pages needs pages: write, and
+      # GitHub force-downgrades GITHUB_TOKEN to read-only for
+      # pull_request events from forks, regardless of this file's
+      # permissions block. That would fail every fork PR touching
+      # website/** for a step whose only output (base_url) nothing here
+      # consumes -- hugo.toml hardcodes baseURL instead. deploy only runs
+      # on push to main, where the token is never downgraded, so this is
+      # where configure-pages actually works and is worth its keep.
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

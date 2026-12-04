@@ -1,0 +1,24 @@
+{{- if .Values.webhook.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  # BOTH replicas serve, and the Service load-balances across whichever
+  # are ready -- the webhook does not depend on the leader. The
+  # readiness probe is what keeps a replica out of these endpoints until
+  # it can complete a TLS handshake.
+  selector:
+    {{- include "local-volume-csi.controllerSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: webhook
+      # 443 because clientConfig.service names no port, and the apiserver
+      # defaults to 443 when none is given.
+      port: 443
+      targetPort: webhook
+      protocol: TCP
+{{- end }}

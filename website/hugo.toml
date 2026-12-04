@@ -1,0 +1,51 @@
+# The baseURL is the CRD group, and that is the point rather than a
+# coincidence: a manifest that says
+# `apiVersion: localvolume.k8s.maxf.dev/v1alpha1` is quoting a URL, and the per-kind
+# aliases make the other half (`/LocalVolume`) resolve too.
+baseURL = "https://localvolume.k8s.maxf.dev/"
+title = "local-volume-csi"
+locale = "en-gb"
+
+# Hextra is a Hugo MODULE, not a vendored theme: `hugo mod get` fetches it
+# and go.mod/go.sum here pin the version. Nothing is committed under
+# themes/ and there is no npm anywhere.
+[module]
+  [[module.imports]]
+    path = "github.com/imfing/hextra"
+
+[markup.goldmark.renderer]
+  # crd-ref-docs emits raw HTML anchors in its generated tables.
+  unsafe = true
+
+[markup.highlight]
+  noClasses = false
+
+[menu]
+  # The navbar otherwise has no way back to the repository this site is
+  # generated from. Icon-only per Hextra convention: a menu item with an
+  # `icon` param and no `type` renders as an icon link in the navbar
+  # (see hextra's layouts/_partials/navbar.html), not a text label.
+  [[menu.main]]
+    name = "GitHub"
+    url = "https://github.com/uubk/local-volume-csi"
+    weight = 10
+    [menu.main.params]
+      icon = "github"
+
+[params]
+  # The site tracks main, not the latest release. Stated on every
+  # page rather than in a README nobody opens, because the API reference
+  # will show fields that no published version has.
+  #
+  # A table, not a bare string: Hextra's banner partial reads
+  # `.message` and its head script reads `.key` (the localStorage key
+  # that remembers a dismissal) -- a plain string satisfies neither and
+  # fails the build with "can't evaluate field key in type string".
+  [params.banner]
+    key = "main-branch-banner"
+    message = "This documentation tracks the main branch. It may describe API fields that are not in any released version."
+
+  # Choosing Helm or kustomize in one example switches every example, and
+  # the choice is remembered across pages.
+  [params.page.tabs]
+    sync = true

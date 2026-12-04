@@ -1,0 +1,45 @@
+{{- if .Values.pool.enabled }}
+apiVersion: localvolume.k8s.maxf.dev/v1alpha1
+kind: LocalVolumePool
+metadata:
+  name: {{ .Values.pool.name }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+spec:
+  # Must be an XFS mount with project quota accounting AND enforcement; anything else is
+  # a hard error rather than a silent degradation, and it must already exist.
+  path: {{ .Values.pool.path }}
+  {{- with .Values.pool.nodeSelector }}
+  # Which nodes host this pool. Must agree with node.nodeSelector: a pool selecting
+  # nodes with no agent is a pool nothing ever reports capacity for.
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  # Zero means "derive from the filesystem" for both: capacity from statfs, and the
+  # inode ratio from the filesystem's own budget rather than a constant.
+  capacityBytes: {{ .Values.pool.capacityBytes }}
+  inodeLimitPerGiB: {{ .Values.pool.inodeLimitPerGiB }}
+  # Legacy garbage collection ships OFF. Retain holds a stranded legacy PersistentVolume
+  # and deletes nothing; Delete collects it. The default is said out loud rather than
+  # omitted, because installing a CSI driver must not begin deleting data on its own.
+  legacyGCPolicy: {{ .Values.pool.legacyGCPolicy }}
+  # The orphan reaper policy. Retain holds a volume whose node is gone; Delete releases
+  # a deletion the tenant already requested, after the grace.
+  orphanPolicy: {{ .Values.pool.orphanPolicy }}
+  orphanGracePeriod: {{ .Values.pool.orphanGracePeriod }}
+  # The exhaustion policy, rendered always so the chart and the CRD say the same
+  # thing on a fresh install.
+  exhaustion:
+    outOfSpacePolicy: {{ .Values.pool.exhaustion.outOfSpacePolicy }}
+    highWaterPercent: {{ .Values.pool.exhaustion.highWaterPercent }}
+    lowWaterPercent: {{ .Values.pool.exhaustion.lowWaterPercent }}
+    minTaintDurationSeconds: {{ .Values.pool.exhaustion.minTaintDurationSeconds }}
+    volumeEventThresholdsPercent: {{ toJson .Values.pool.exhaustion.volumeEventThresholdsPercent }}
+    poolEventThresholdsPercent: {{ toJson .Values.pool.exhaustion.poolEventThresholdsPercent }}
+  # Project IDs are a global namespace PER FILESYSTEM and we are not
+  # necessarily the only consumer -- containerd's overlay2 quotas and
+  # kubelet's own fsquota allocate here too.
+  projectIDRange:
+    start: {{ .Values.pool.projectIDRange.start }}
+    end: {{ .Values.pool.projectIDRange.end }}
+{{- end }}

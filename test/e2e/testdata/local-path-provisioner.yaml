@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Upstream rancher/local-path-provisioner v0.0.31's own
+# deploy/local-path-storage.yaml, with exactly four deviations. Every one of them is
+# forced by something measured against a real install in this same VM, and each is
+# called out where it appears.
+#
+# This is deliberately the REAL provisioner rather than a fake PV. What has to be
+# proven is that adoption works against what
+# upstream actually emits -- a spec.hostPath with type DirectoryOrCreate,
+# a directory named <pvName>_<namespace>_<pvcName>, and a nodeAffinity on
+# kubernetes.io/hostname. A hand-written PV would encode our belief about
+# that shape and then confirm it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: local-path-storage
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: local-path-provisioner-service-account
+  namespace: local-path-storage
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: local-path-provisioner-role
+  namespace: local-path-storage
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: local-path-provisioner-role
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "persistentvolumeclaims", "configmaps", "pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: local-path-provisioner-bind
+  namespace: local-path-storage
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: local-path-provisioner-role
+subjects:
+  - kind: ServiceAccount
+    name: local-path-provisioner-service-account
+    namespace: local-path-storage
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: local-path-provisioner-bind
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: local-path-provisioner-role
+subjects:
+  - kind: ServiceAccount
+    name: local-path-provisioner-service-account
+    namespace: local-path-storage
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: local-path-provisioner
+  namespace: local-path-storage
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: local-path-provisioner
+  template:
+    metadata:
+      labels:
+        app: local-path-provisioner
+    spec:
+      serviceAccountName: local-path-provisioner-service-account
+      containers:
+        # DEVIATION 1: fully qualified rather than upstream's
+        # `rancher/local-path-provisioner:v0.0.31`, and pinned to the tag
+        # hack/lima-k3s.yaml pre-pulls. installLegacyProvisioner asserts
+        # this string equals legacyProvisionerImage, so a bump here that
+        # forgets the pre-pull fails immediately and by name rather than
+        # as an ImagePullBackOff in a VM with no registry reachable.
+        - name: local-path-provisioner
+          image: docker.io/rancher/local-path-provisioner:v0.0.31
+          imagePullPolicy: IfNotPresent
+          command:
+            - local-path-provisioner
+            - --debug
+            - start
+            - --config
+            - /etc/config/config.json
+          volumeMounts:
+            - name: config-volume
+              mountPath: /etc/config/
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CONFIG_MOUNT_PATH
+              value: /etc/config/
+      volumes:
+        - name: config-volume
+          configMap:
+            name: local-path-config
+
+---
+# DEVIATION 2: upstream names this `local-path`, which is the name our own
+# chart takes (reused deliberately, so that a migrated cluster's PVC manifests keep
+# working unchanged). Two StorageClasses cannot share a name, so the fixture renames
+# its own. This IS the collision that reuse predicts, arriving in the one place it
+# was always going to arrive first: a cluster running both at once.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: local-path-legacy
+provisioner: rancher.io/local-path
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+
+---
+# DEVIATION 3: a second class, on upstream's DEFAULT path. There is no
+# second Deployment behind it -- v0.0.31's config.json resolves a path per
+# StorageClass name (its pickConfig), so one provisioner serves both. This
+# is what TestAdoptionRefusesAVolumeOutsideAnyPool needs, and it is worth
+# saying plainly that it is the DEFAULT install that lands here: the
+# adoptable class below is the one that had to be reconfigured.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: local-path-legacy-rootfs
+provisioner: rancher.io/local-path
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+
+---
+kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: local-path-config
+  namespace: local-path-storage
+data:
+  # DEVIATION 4: upstream's single nodePathMap pointing at
+  # /opt/local-path-provisioner becomes a per-StorageClass map, and the
+  # adoptable class points at /var/lib/local-volume.
+  #
+  # Measured with `findmnt -T`: upstream's default /opt/local-path-provisioner is on
+  # this node's ROOT ext4 filesystem, where there are no XFS project quotas and
+  # therefore no adoption at all. That is the largest caveat on the headline feature,
+  # not a detail of the fixture.
+  config.json: |-
+    {
+            "storageClassConfigs": {
+                    "local-path-legacy": {
+                            "nodePathMap":[
+                            {
+                                    "node":"DEFAULT_PATH_FOR_NON_LISTED_NODES",
+                                    "paths":["/var/lib/local-volume"]
+                            }
+                            ]
+                    },
+                    "local-path-legacy-rootfs": {
+                            "nodePathMap":[
+                            {
+                                    "node":"DEFAULT_PATH_FOR_NON_LISTED_NODES",
+                                    "paths":["/opt/local-path-provisioner"]
+                            }
+                            ]
+                    }
+            }
+    }
+  # Verbatim upstream, and load-bearing verbatim. `mkdir -m 0777` is what
+  # makes a legacy directory 0777 root:root, which is exactly the floor
+  # internal/node/volumefs.CreateVolumeDir asserts -- so adoption changes no
+  # mode, and status.appliedMode reads 0777 on both sides of it.
+  setup: |-
+    #!/bin/sh
+    set -eu
+    mkdir -m 0777 -p "$VOL_DIR"
+  # Also verbatim, and it really does destroy the data: this is why
+  # neither test deletes its legacy PVC while still asserting on the tree.
+  teardown: |-
+    #!/bin/sh
+    set -eu
+    rm -rf "$VOL_DIR"
+  helperPod.yaml: |-
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: helper-pod
+    spec:
+      priorityClassName: system-node-critical
+      tolerations:
+        - key: node.kubernetes.io/disk-pressure
+          operator: Exists
+          effect: NoSchedule
+      containers:
+      # Upstream says bare `busybox`, i.e.:latest from Docker Hub. Pinned
+      # to the tag hack/lima-k3s.yaml pre-pulls for the same reason as the
+      # provisioner image above: this suite must not need a registry.
+      - name: helper-pod
+        image: docker.io/library/busybox:1.36
+        imagePullPolicy: IfNotPresent

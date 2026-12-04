@@ -1,0 +1,158 @@
+# Watches main and keeps an open release PR whose body is the changelog.
+# Merging that PR creates the tag and the Release -- and then this file
+# DISPATCHES release.yml, because the tag alone will not start it. See the
+# last step.
+#
+# The changelog is a list of MERGED PRS rather than of commits only
+# because the repository squash-merges with the PR title as the commit
+# subject -- see the repository's branch protection settings. With
+# merge commits instead, this would summarise whatever local subjects
+# happened to be in the branch.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+  # Dispatching release.yml. Without this the publish step below fails
+  # with a 403 and the release ships no artifacts at all.
+  actions: write
+
+# cancel-in-progress: false, unlike ci.yml. Two pushes to main in quick
+# succession must not race to update the same release PR -- cancelling
+# the first mid-write would leave that PR (or CHANGELOG.md) half-written
+# rather than simply superseded.
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release please
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # .release-please-manifest.json seeds "." at the bare version
+      # 0.1.0 (no leading v) rather than letting release-please compute
+      # one from history, because 560+ commits predate the pr-title.yml
+      # discipline and are not parseable Conventional Commits. That seed
+      # is only half the mechanism: it works only because a v0.1.0 tag
+      # was placed at HEAD before this workflow's first run -- which is
+      # the FIRST PUSH of main, so the tag has to travel with it.
+      # Neither file records that tag, since it
+      # lives in the repository's ref list, not in tracked config.
+      #
+      # THIS PR BUMPS Chart.yaml AND LEAVES deploy/kustomize/base BEHIND
+      # IT. That base is `helm template` output of the chart,
+      # and release-please cannot run `make deploy-manifests` to
+      # regenerate it. Before merging this PR: check out its branch, run
+      # `make deploy-manifests`, commit, and push -- as a human. A push
+      # made with GITHUB_TOKEN starts no workflow run, so a bot-authored
+      # regeneration commit would still leave this PR's checks unrun; a
+      # human push is what makes CI evaluate the PR at all. Skip this and
+      # `make verify-generated` fails on the next push to main naming the
+      # stale file -- but by then the tag this PR cuts already carries the
+      # mismatch permanently, which is worse than it sounds.
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      # release-please credits nobody. GitHub's own notes generator does,
+      # so the Release body gains a contributors section that the in-tree
+      # CHANGELOG.md deliberately does not carry.
+      #
+      # continue-on-error: true is deliberate. By the time this step
+      # runs, release-please has already created the release, the tag
+      # and the changelog commit -- the point of no return is above this
+      # step, not at it. release_created will not be true again on a
+      # re-run, so a transient gh api failure here (rate limit, a blip)
+      # must not stop the publish step below. A failed step still shows as a red annotation, so a
+      # maintainer can append the notes by hand; it just cannot fail the
+      # job's overall result.
+      #
+      # GH_REPO, because this job NEVER CHECKS ANYTHING OUT. gh resolves the
+      # repository it acts on from a git remote, from -R, or from GH_REPO --
+      # and from nothing else. GITHUB_REPOSITORY is not in gh's vocabulary at
+      # all (`gh help environment` documents GH_REPO; the binary's string
+      # table has GITHUB_TOKEN, GITHUB_API_URL and GITHUB_SERVER_URL, and no
+      # GITHUB_REPOSITORY). Without it `gh release view` dies with "no git
+      # remotes found" -- which continue-on-error below has been swallowing,
+      # so this step could never have worked and would never have said so.
+      #
+      # The `gh api` path below interpolates the repository itself and would
+      # work from either variable. It uses this one, so the step names the
+      # repository once: two spellings of one value in ten lines is an
+      # invitation to "fix" the working half into the broken one.
+      - name: append the contributor list to the release
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          # ONLY THE LINES THAT CREDIT SOMEBODY. generate-notes returns a
+          # whole body -- a "## What's Changed" heading, one line per merged
+          # PR, and a "**Full Changelog**" link -- and release-please has
+          # already written a curated, grouped version of those same PRs into
+          # the release. Appending the body whole put the changelog on the
+          # page twice, the second time ungrouped, which is not what was
+          # wanted: the attribution is the one thing
+          # release-please does not produce. Selecting the lines carrying an
+          # @handle keeps exactly that -- the per-PR "by @who in #N" credits
+          # and the "New Contributors" entries -- and drops the heading, the
+          # link and any line crediting nobody.
+          contributors=$(gh api -X POST "repos/$GH_REPO/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            --jq '[.body | split("\n")[] | select(test("@[A-Za-z0-9]"))] | join("\n")')
+          if [ -z "$contributors" ]; then
+            echo "generate-notes credited nobody for $TAG; leaving the release body as release-please wrote it"
+            exit 0
+          fi
+          body=$(gh release view "$TAG" --json body --jq .body)
+          printf '%s\n\n---\n\n### Contributors\n\n%s\n' "$body" "$contributors" \
+            | gh release edit "$TAG" --notes-file -
+
+      # THE TAG DOES NOT START release.yml. GitHub suppresses workflow
+      # runs for events created with GITHUB_TOKEN -- the recursion guard
+      # -- and the step above creates the tag and the Release with exactly
+      # that token, so release.yml's `on: push: tags` never fires for
+      # them. workflow_dispatch is one of the two documented exceptions to
+      # the suppression rule, so dispatching it explicitly needs no PAT
+      # and no new secret.
+      #
+      # The failure this prevents is the quiet kind: without it the
+      # release PR merges, CHANGELOG.md updates, the tag and the Release
+      # appear, every job is green, and no image, chart, signature,
+      # provenance or binary is ever published. The v0.1.0 seed tag is a
+      # real human push and does fire release.yml, so the FIRST
+      # release would look like proof that the whole thing works.
+      #
+      # After the notes step, and deliberately WITHOUT its
+      # continue-on-error: decorating the release body is optional,
+      # publishing the artifacts is the release. If this step is red, the
+      # release is incomplete and must say so.
+      - name: publish the release artifacts
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Same reason as the step above: no checkout, so no remote, so gh
+          # has no repository to act on without this.
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          # --ref pins WHICH VERSION of release.yml runs. gh workflow run
+          # defaults to the default branch, so without it the dispatch path
+          # would run main's copy while a hand-pushed tag runs the tag's --
+          # identical for a freshly cut tag, and not identical the moment
+          # main moves on. It also makes github.ref_name the tag on both
+          # paths, so the concurrency group and the checkout fallback in
+          # release.yml behave the same either way.
+          gh workflow run release.yml --ref "$TAG" -f tag="$TAG"

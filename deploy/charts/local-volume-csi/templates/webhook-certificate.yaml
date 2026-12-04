@@ -1,0 +1,36 @@
+{{- if and .Values.webhook.enabled .Values.webhook.certManager.enabled }}
+# cert-manager is SUPPORTED, not required: a storage driver may be installed before
+# cert-manager exists in a new cluster, so this is opt-in and the self-signed path is
+# the default. Enabling it means the controller generates nothing and cainjector owns
+# caBundle instead of our reconciler.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "local-volume-csi.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "local-volume-csi.labels" . | nindent 4 }}
+spec:
+  # The Secret layout cert-manager writes (tls.crt/tls.key/ca.crt) is the
+  # same one internal/controller/webhook.EnsureCertSecret writes, so the mount is
+  # drop-in either way.
+  secretName: {{ include "local-volume-csi.fullname" . }}-webhook-cert
+  duration: {{ .Values.webhook.certManager.duration }}
+  renewBefore: {{ .Values.webhook.certManager.renewBefore }}
+  issuerRef:
+    name: {{ include "local-volume-csi.fullname" . }}-webhook
+    kind: Issuer
+  dnsNames:
+    - {{ include "local-volume-csi.fullname" . }}-webhook.{{ .Release.Namespace }}.svc
+    - {{ include "local-volume-csi.fullname" . }}-webhook.{{ .Release.Namespace }}.svc.cluster.local
+{{- end }}

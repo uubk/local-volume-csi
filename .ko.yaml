@@ -1,0 +1,10 @@
+# .ko.yaml -- base images for `ko build`. Both binaries are statically linked, so a
+# static base suffices; it is not scratch, because the pure-Go resolver reads
+# /etc/nsswitch.conf and TLS needs CA certificates.
+#
+# The two bases differ deliberately: the node agent issues mount, chown and quotactl
+# syscalls and runs as root, while the controller talks only to the apiserver.
+defaultBaseImage: gcr.io/distroless/static-debian12:nonroot
+baseImageOverrides:
+  github.com/uubk/local-volume-csi/cmd/controller: gcr.io/distroless/static-debian12:nonroot
+  github.com/uubk/local-volume-csi/cmd/node-agent: gcr.io/distroless/static-debian12:latest

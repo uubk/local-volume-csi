@@ -1,0 +1,12 @@
+# ignoreTypes suppresses the generated *List section for each kind: it is
+# a plain Kubernetes list wrapper (Items plus ListMeta) with nothing
+# driver-specific to document. Kubernetes and apimachinery types elsewhere
+# in the doc are not inlined in full regardless -- render.kubernetesVersion
+# below makes crd-ref-docs link them out to the upstream API docs instead.
+processor:
+  ignoreTypes:
+    - "(Local)?Volume(Pool|Node)?List$"
+  ignoreFields:
+    - "TypeMeta$"
+render:
+  kubernetesVersion: 1.27
