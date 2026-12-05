@@ -13,7 +13,7 @@ GO_BIN := $(shell command -v $(GO) 2>/dev/null)
 .PHONY: test-integration
 test-integration:
 	@test -n "$(GO_BIN)" || { echo "go not found on PATH"; exit 1; }
-	sudo -E $(GO_BIN) test ./internal/linux/... ./internal/node/volumefs/... ./internal/node/csi/... -race -count=1 -v
+	sudo -E $(GO_BIN) test ./internal/linux/... ./internal/node/volumefs/... ./internal/node/csi/... ./internal/node/probe/... -race -count=1 -v
 	# internal/node/agent is deliberately NOT in the package list above: its ~60
 	# envtest-gated cases each emit a SKIP, which drowns the one SKIP this target
 	# actually wants to watch. Narrowed by a naming convention instead — a Linux-only
@@ -65,9 +65,10 @@ lint: $(GOLANGCI)
 	# what gets linted as well as what gets templated.
 	$(HELM) lint $(CHART_DIR)
 
-# lv-preflight is a read-only OPERATOR tool: run from a laptop against the operator's
+# lv-preflight is an OPERATOR tool: run from a laptop against the operator's
 # own kubeconfig, never shipped in the pod. It gets no ServiceAccount and is
-# deliberately absent from .ko.yaml and the `images` target — it is not a container.
+# deliberately absent from .ko.yaml and the `images` target — it is not a
+# container. Its `check` probes run the node-agent image (`node-agent probe`).
 #
 # LV_PREFLIGHT_VERSION stamps the binary's --version output. `git describe` with
 # no tags yet returns the short SHA, which is why --always is there; the

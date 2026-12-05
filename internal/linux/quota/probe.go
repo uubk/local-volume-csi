@@ -13,23 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Status describes whether a path can back volumes.
-type Status struct {
-	IsXFS              bool
-	AccountingEnabled  bool
-	EnforcementEnabled bool
-	// FilesystemID is st_dev. Pools sharing a filesystem must be
-	// deduplicated by it before capacity is reported.
-	FilesystemID uint64
-	// Mode, UID and GID are the pool root's own, read from the same
-	// stat this function already performs. They are carried rather than
-	// checked here because Probe answers "what is this path"; CheckUsable
-	// answers "may it back volumes" (the split).
-	Mode os.FileMode
-	UID  uint32
-	GID  uint32
-}
-
 // Probe asks the kernel — rather than parsing /proc/mounts, whose option
 // strings vary between kernels and can omit state set by other means.
 func Probe(path string) (*Status, error) {
@@ -102,15 +85,8 @@ func CheckUsable(path string) error {
 	if err != nil {
 		return err
 	}
-	if !st.AccountingEnabled {
-		return newUnsupported(path, ReasonQuotaAccountingDisabled,
-			"remount with -o prjquota (requires draining the node)",
-			ErrQuotaAccountingDisabled)
-	}
-	if !st.EnforcementEnabled {
-		return newUnsupported(path, ReasonQuotaEnforcementDisabled,
-			fmt.Sprintf("xfs_quota -x -c 'enable -p' %s (no remount needed)", path),
-			ErrQuotaEnforcementDisabled)
+	if err := CheckQuota(path, st); err != nil {
+		return err
 	}
 	// Last, deliberately. The quota faults above have remedies an
 	// operator can act on immediately; this one is a permissions
