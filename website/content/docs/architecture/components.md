@@ -89,12 +89,13 @@ all three guards; reapply it or run `helm upgrade` to restore them.
 
 ### Operator CLI: `lv-preflight`
 
-Download it from the [release page](https://github.com/uubk/local-volume-csi/releases) and
-run it from your own machine against your kubeconfig. It is read-only. It shares the decision code with the controller,
-so its verdicts match what the controller will do.
+Download it from the [release page](https://github.com/uubk/local-volume-csi/releases) and run it from your own machine against your kubeconfig.
+It can run a pod on each node to figure out if the node is suitable for local path CSI (`check`) - this uses the same
+mechanism as `kubectl debug` and deletes the pod immediately after execution.
 
 | Subcommand | Answers |
 |---|---|
+| `check` | Before installing: does the cluster meet the [prerequisites](/docs/install/#quick-check), and which filesystems on each node could back a pool. |
 | `adoptable` | For every legacy hostPath or local PV: would adoption be accepted, and why not. |
 | `status` | For every adopted volume: live usage and the verdict an `Enforce` transition would get now. |
 | `consumers` | Every volume ranked by size per node and pool, retained volumes first. |

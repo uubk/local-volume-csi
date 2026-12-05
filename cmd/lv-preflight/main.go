@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lv-preflight is a read-only operator tool for legacy-volume adoption. It
-// runs on the operator's own machine against their own kubeconfig — it is not
-// shipped in the pod, gets no ServiceAccount, and is not a container.
+// Command lv-preflight is an operator tool that runs on the operator's own
+// machine against their own kubeconfig; it is not shipped in a pod and gets no
+// ServiceAccount. `check` vets a cluster before installation and is the only
+// subcommand that writes: it runs a short-lived probe pod on each node and
+// deletes it. `adoptable`, `status` and `consumers` only read.
 package main
 
 import (
@@ -12,12 +14,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -34,12 +39,14 @@ var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "lv-preflight: %v\n", err)
+		if !errors.Is(err, errReported) {
+			fmt.Fprintf(os.Stderr, "lv-preflight: %v\n", err)
+		}
 		os.Exit(1)
 	}
 }
 
-var errUsage = errors.New("usage: lv-preflight [--kubeconfig PATH] adoptable|status|consumers")
+var errUsage = errors.New("usage: lv-preflight [--kubeconfig PATH] check|adoptable|status|consumers")
 
 // run is main's testable body: it takes the argv tail and an output writer rather
 // than reading os.Args directly, and it is the only place in this binary that builds
@@ -56,12 +63,44 @@ func run(args []string, out io.Writer) error {
 		"adoptable: a label selector narrowing the PersistentVolumes reported, "+
 			"same syntax as 'kubectl get pv -l'; default is unfiltered")
 	node := fs.String("node", "",
-		"adoptable, consumers: restrict rows to this node name; default is unfiltered")
+		"adoptable, consumers, check: restrict rows to this node name; default is unfiltered")
 	pool := fs.String("pool", "",
 		"consumers: restrict rows to this pool; default is every pool")
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	if err := fs.Parse(args); err != nil {
-		return err
+	check := checkOptions{timeout: 2 * time.Minute, parallelism: 8, pollInterval: 2 * time.Second}
+	fs.StringVar(&check.namespace, "namespace", "kube-system",
+		"check: the namespace the driver will be installed into; probe pods run there")
+	fs.StringVar(&check.image, "image", "",
+		"check: the node agent image to probe with; defaults to the release matching this binary")
+	fs.StringVar(&check.storageClass, "storage-class", "local-path",
+		"check: the StorageClass name the install will create; empty skips the check")
+	fs.Func("pool-path", "check: a host path to check as a pool root on every selected node; repeatable",
+		func(s string) error {
+			if !strings.HasPrefix(s, "/") {
+				return fmt.Errorf("%q is not an absolute path", s)
+			}
+			check.poolPaths = append(check.poolPaths, s)
+			return nil
+		})
+	nodeSelector := fs.String("node-selector", "",
+		"check: a label selector narrowing the nodes probed; default is every Linux node")
+	fs.DurationVar(&check.timeout, "timeout", check.timeout, "check: how long to wait for each node's probe")
+	fs.BoolVar(&check.skipProbe, "skip-probe", false,
+		"check: run only the checks that need no pod on the nodes")
+	output := fs.String("o", "table", "check: output format, table or json")
+	colorMode := fs.String("color", "auto", "check: color the table: auto (a terminal without NO_COLOR), always or never")
+	// flag stops at the first non-flag argument; keep parsing after it so
+	// flags may follow the subcommand as well as precede it.
+	var positional []string
+	for rest := args; ; {
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		rest = fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		positional, rest = append(positional, rest[0]), rest[1:]
 	}
 
 	if *showVersion {
@@ -69,7 +108,6 @@ func run(args []string, out io.Writer) error {
 		return nil
 	}
 
-	positional := fs.Args()
 	if len(positional) != 1 {
 		return errUsage
 	}
@@ -77,6 +115,31 @@ func run(args []string, out io.Writer) error {
 	cfg, err := loadConfig(*kubeconfig)
 	if err != nil {
 		return fmt.Errorf("loading kubeconfig: %w", err)
+	}
+
+	if positional[0] == "check" {
+		if *output != "table" && *output != "json" {
+			return fmt.Errorf("-o %q: want table or json", *output)
+		}
+		p, err := useColor(*colorMode, out)
+		if err != nil {
+			return err
+		}
+		sel, err := labels.Parse(*nodeSelector)
+		if err != nil {
+			return fmt.Errorf("parsing --node-selector %q: %w", *nodeSelector, err)
+		}
+		check.nodeSelector, check.node = sel, *node
+		if check.image == "" && !check.skipProbe {
+			if check.image, err = defaultImage(version); err != nil {
+				return err
+			}
+		}
+		cs, err := kubernetes.NewForConfig(cfg)
+		if err != nil {
+			return fmt.Errorf("creating client: %w", err)
+		}
+		return runCheckCommand(context.Background(), cs, check, *output, p, out)
 	}
 
 	scheme := runtime.NewScheme()

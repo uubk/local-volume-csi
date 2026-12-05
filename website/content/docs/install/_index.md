@@ -15,6 +15,24 @@ the node that holds their data; the driver does not replicate them.
 
 The driver does not translate UIDs or GIDs between containers, and it does not manage SELinux labels. Quotas limit usage; they do not replace file permissions, host access controls, or backups. See [Limits](/docs/architecture/limits/).
 
+### Quick check
+
+The above things can also be checked with `lv-preflight` - download it from the [release page](https://github.com/uubk/local-volume-csi/releases) and run it against
+the cluster:
+
+```console
+lv-preflight check --pool-path /var/lib/local-volume/default
+```
+
+Adjust `--namespace`, `--node-selector` and `--pool-path` if required.
+Each node reports its kernel, each disk filesystem's quota state and a suggested pool directory with a command that
+would prepare it. The command exits non-zero when something blocks installation.
+
+You need permission to create, get and delete pods and read pod logs in that namespace. Rejected
+pods and images that fail to pull are reported, since the agent would hit the same problem.
+`--skip-probe` runs only the API checks. If your nodes pull from a private registry, pass that copy
+of the node-agent image with `--image`.
+
 ### Verify the signatures
 
 The release workflow signs the images and the Helm chart with
