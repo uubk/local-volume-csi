@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -91,11 +92,13 @@ func scratchTransition(name, provenance, quotaMode string) *unstructured.Unstruc
 }
 
 // waitForCRDEstablished blocks until the scratch CRD's Established
-// condition reads True. envtest runs no controller-manager, but CRD
-// establishment is handled by the apiextensions machinery embedded in
-// kube-apiserver itself, so this needs no extra component -- only a short
-// poll, rather than pulling in a new wait-package dependency for one call
-// site.
+// condition reads True and the client can map its kind. envtest runs no
+// controller-manager, but CRD establishment is handled by the apiextensions
+// machinery embedded in kube-apiserver itself, so this needs no extra
+// component -- only a short poll, rather than pulling in a new wait-package
+// dependency for one call site. Discovery is updated after Established, so a
+// create straight after it can fail with "no matches for kind"; each failed
+// RESTMapping reloads the group, so polling it waits that out.
 func waitForCRDEstablished(t *testing.T, name string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -110,7 +113,7 @@ func waitForCRDEstablished(t *testing.T, name string) {
 			if found {
 				for _, c := range conditions {
 					cond, ok := c.(map[string]interface{})
-					if ok && cond["type"] == "Established" && cond["status"] == "True" {
+					if ok && cond["type"] == "Established" && cond["status"] == "True" && kindMapped(&got) {
 						return
 					}
 				}
@@ -118,8 +121,16 @@ func waitForCRDEstablished(t *testing.T, name string) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("scratch CRD %q never reached status.conditions[Established]=True; last observed: %+v",
+	t.Fatalf("scratch CRD %q never became Established and mapped by the client; last observed: %+v",
 		name, lastConditions)
+}
+
+// kindMapped reports whether the client's RESTMapper resolves the CRD's kind.
+func kindMapped(crd *unstructured.Unstructured) bool {
+	group, _, _ := unstructured.NestedString(crd.Object, "spec", "group")
+	kind, _, _ := unstructured.NestedString(crd.Object, "spec", "names", "kind")
+	_, err := k8sClient.RESTMapper().RESTMapping(schema.GroupKind{Group: group, Kind: kind})
+	return err == nil
 }
 
 // At the Kubernetes 1.27.1 floor a non-transition rule applies on both CREATE and UPDATE.
