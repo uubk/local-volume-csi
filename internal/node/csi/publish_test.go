@@ -109,6 +109,16 @@ func TestNodePublishVolumeRejectsMalformedRequests(t *testing.T) {
 			catches: "gid, _ := strconv.ParseInt(...), which swallows the error and publishes 2770 owned by group 0 — this project has already shipped exactly that shape once (a swallowed strconv error behind a test table containing only parseable values)",
 		},
 		{
+			name: "a volume_mount_group beyond the 32-bit gid range",
+			req: &csispec.NodePublishVolumeRequest{
+				VolumeId: "pvc-publish", TargetPath: "/t",
+				VolumeCapability: mountCapability(rwo, func(m *csispec.VolumeCapability_MountVolume) {
+					m.VolumeMountGroup = "4294968296" // 2^32 + 1000
+				}),
+			},
+			catches: "a 64-bit parse: chown(2) truncates the gid to 32 bits, so this publishes 2770 owned by group 1000",
+		},
+		{
 			name: "a non-empty mount_flags",
 			req: &csispec.NodePublishVolumeRequest{
 				VolumeId: "pvc-publish", TargetPath: "/t",

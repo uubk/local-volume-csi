@@ -181,13 +181,15 @@ func rejectMountFlags(capability *csispec.VolumeCapability) error {
 // mountGroupOf extracts the CSI VolumeMountGroup, reporting whether one was supplied.
 // The field is a STRING and the empty string is the absence, which matters because
 // group 0 is root and a legitimate fsGroup, so presence and value cannot be collapsed
-// into `gid != 0`.
+// into `gid != 0`. The parse is 32-bit because chown(2) truncates a gid to 32 bits and
+// treats 4294967295 as "leave unchanged"; Kubernetes validates fsGroup to the same
+// non-negative int32 range, so kubelet never sends more.
 func mountGroupOf(capability *csispec.VolumeCapability) (int64, bool, error) {
 	raw := capability.GetMount().GetVolumeMountGroup()
 	if raw == "" {
 		return 0, false, nil
 	}
-	group, err := strconv.ParseInt(raw, 10, 64)
+	group, err := strconv.ParseInt(raw, 10, 32)
 	if err != nil {
 		return 0, false, status.Errorf(codes.InvalidArgument,
 			"volume_mount_group %q is not a group id: %v", raw, err)
