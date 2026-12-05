@@ -9,7 +9,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 spec:
   # Two replicas without this is not the design: a drain can take both
   # at once, and "failover in seconds" becomes an outage.
@@ -29,7 +29,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 ---
 # Source: local-volume-csi/templates/node-rbac.yaml
 apiVersion: v1
@@ -41,7 +41,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 ---
 # Source: local-volume-csi/templates/storageclass.yaml
 apiVersion: storage.k8s.io/v1
@@ -52,7 +52,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 provisioner: localvolume.k8s.maxf.dev
 reclaimPolicy: Delete
 allowVolumeExpansion: true
@@ -72,7 +72,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 rules:
   # Every verb below the "this driver's own needs" block is reconciled, verb for verb,
   # against the upstream rbac.yaml of external-provisioner and external-resizer at the
@@ -184,7 +184,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 rules:
   - apiGroups: ["localvolume.k8s.maxf.dev"]
     resources: ["localvolumes"]
@@ -224,7 +224,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -243,7 +243,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -263,7 +263,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 rules:
   # Three independent elections live here: controller-runtime's manager
   # election and one each for external-provisioner and
@@ -308,7 +308,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -328,7 +328,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
     app.kubernetes.io/component: node
 spec:
   selector:
@@ -341,7 +341,7 @@ spec:
         app.kubernetes.io/name: local-volume-csi
         app.kubernetes.io/instance: local-volume-csi
         app.kubernetes.io/managed-by: Helm
-        app.kubernetes.io/version: "0.1.0"
+        app.kubernetes.io/version: "0.2.0"
         app.kubernetes.io/component: node
     spec:
       serviceAccountName: local-volume-csi-node
@@ -357,7 +357,7 @@ spec:
       # saves a pod per node that will never host volumes, nothing more.
       containers:
         - name: node-agent
-          image: "ghcr.io/uubk/local-volume-csi/node-agent:0.1.0"
+          image: "ghcr.io/uubk/local-volume-csi/node-agent:0.2.0"
           imagePullPolicy: IfNotPresent
           # mount(2), chown(2) and quotactl(2) all need CAP_SYS_ADMIN,
           # and the bind mounts must propagate out to kubelet.
@@ -462,7 +462,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
     app.kubernetes.io/component: controller
 spec:
   replicas: 2
@@ -476,7 +476,7 @@ spec:
         app.kubernetes.io/name: local-volume-csi
         app.kubernetes.io/instance: local-volume-csi
         app.kubernetes.io/managed-by: Helm
-        app.kubernetes.io/version: "0.1.0"
+        app.kubernetes.io/version: "0.2.0"
         app.kubernetes.io/component: controller
     spec:
       serviceAccountName: local-volume-csi-controller
@@ -503,7 +503,7 @@ spec:
                     app.kubernetes.io/component: controller
       containers:
         - name: controller
-          image: "ghcr.io/uubk/local-volume-csi/controller:0.1.0"
+          image: "ghcr.io/uubk/local-volume-csi/controller:0.2.0"
           imagePullPolicy: IfNotPresent
           args:
             - --csi-endpoint=unix:///csi/csi.sock
@@ -642,7 +642,7 @@ metadata:
     app.kubernetes.io/name: local-volume-csi
     app.kubernetes.io/instance: local-volume-csi
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.2.0"
 spec:
   attachRequired: false
   podInfoOnMount: true
