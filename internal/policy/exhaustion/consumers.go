@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/uubk/local-volume-csi/api/v1alpha1"
+	"github.com/uubk/local-volume-csi/internal/policy/display"
 )
 
 // Consumer is one row of the top-consumers report.
@@ -118,7 +119,7 @@ func (r Report) Render() string {
 	parts := make([]string, 0, len(r.Consumers))
 	for _, c := range r.Consumers {
 		var b strings.Builder
-		fmt.Fprintf(&b, "%s %s (", c.Name, HumanBytes(c.UsedBytes))
+		fmt.Fprintf(&b, "%s %s (", c.Name, display.Bytes(c.UsedBytes))
 		if c.Retained {
 			fmt.Fprintf(&b, "RETAINED, formerClaim %s, reclaimPolicy %s", c.Claim, c.ReclaimPolicy)
 		} else {
@@ -147,29 +148,9 @@ func (r Report) Render() string {
 		plural = ""
 	}
 	out += fmt.Sprintf("; %s held by %d retained volume%s — https://localvolume.k8s.maxf.dev/docs/runbooks/exhaustion/",
-		HumanBytes(r.RetainedBytes), r.RetainedCount, plural)
+		display.Bytes(r.RetainedBytes), r.RetainedCount, plural)
 	// The ONE-line contract must hold even when an input carries a
 	// newline: our CRD's ClaimRef has MinLength only, and a hint is
 	// caller-supplied text.
 	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(out)
-}
-
-// HumanBytes renders a byte count the way kubectl's printer columns do
-// (binary units, one decimal when it helps).
-func HumanBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d", n)
-	}
-	units := []string{"Ki", "Mi", "Gi", "Ti", "Pi"}
-	value := float64(n)
-	i := -1
-	for value >= unit && i < len(units)-1 {
-		value /= unit
-		i++
-	}
-	if value == float64(int64(value)) {
-		return fmt.Sprintf("%d%s", int64(value), units[i])
-	}
-	return fmt.Sprintf("%.1f%s", value, units[i])
 }

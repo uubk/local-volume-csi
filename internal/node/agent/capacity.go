@@ -7,6 +7,7 @@ import (
 
 	"github.com/uubk/local-volume-csi/api/v1alpha1"
 	"github.com/uubk/local-volume-csi/internal/linux/quota"
+	"github.com/uubk/local-volume-csi/internal/policy/display"
 	"github.com/uubk/local-volume-csi/internal/policy/pools"
 )
 
@@ -191,6 +192,12 @@ func Rollup(pools []v1alpha1.PoolStatus) v1alpha1.LocalVolumeNodeStatus {
 		status.AllocatableBytes += min64(fs.claimed, fs.availBytes)
 	}
 
+	status.Display = &v1alpha1.LocalVolumeNodeDisplay{
+		Capacity:  display.Bytes(status.CapacityBytes),
+		Allocated: display.BytesOf(status.AllocatedBytes, status.CapacityBytes),
+		Used:      display.BytesOf(status.UsedBytes, status.CapacityBytes),
+		Available: display.Bytes(status.AllocatableBytes),
+	}
 	return status
 }
 

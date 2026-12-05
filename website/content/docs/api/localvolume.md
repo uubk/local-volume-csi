@@ -77,6 +77,25 @@ _Appears in:_
 | `spec` _[PersistentVolumeClaimSpec](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.27/#persistentvolumeclaimspec-v1-core)_ | Spec is the captured claim spec. volumeName is overwritten at replay<br />time to name the replacement PV; everything else is replayed as<br />captured. | required | none |
 
 
+### LocalVolumeDisplay
+
+
+
+LocalVolumeDisplay is written by the node agent alongside the usage it
+measures. Percentages are rounded down.
+
+
+
+_Appears in:_
+- [LocalVolumeStatus](#localvolumestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `size` _string_ | Size is spec.requestedBytes, such as "2Gi". | none | none |
+| `used` _string_ | Used is usedBytes and its share of requestedBytes, such as<br />"74.1Mi (3%)". Above 100% only in quotaMode Account. | none | none |
+| `inodes` _string_ | Inodes is inodesUsed and its share of inodeLimit, such as "32 (0%)". | none | none |
+
+
 ### LocalVolumeSpec
 
 
@@ -143,6 +162,7 @@ _Appears in:_
 | `orphanedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.27/#time-v1-meta)_ | OrphanedAt is set when the controller first found no Node carrying<br />this volume's identity, and cleared when one does again. The pool's<br />orphanGracePeriod is counted from it. | none | none |
 | `releasedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.27/#time-v1-meta)_ | ReleasedAt is set on a legacy cleanup record once the node agent has<br />removed the directory, or left it in place because it carries the project<br />ID of another LocalVolume on the node. Legacy garbage collection then<br />deletes the stranded PV and removes the finalizer. | none | none |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.27/#condition-v1-meta) array_ | Conditions holds one condition type, Ready. It is True with reason<br />Provisioned when the volume is serving, and True with reason<br />EnforcementRefused when it is serving but the requested limit could<br />not be applied. It is False with a reason naming the fault otherwise:<br />Pending, Stamping, StampStalled, PoolNotFound, FilesystemError,<br />ProjectIDRangeExhausted, VolumeDataMissing, ProjectIDCollision,<br />VolumePathOutsidePool, Releasing, Released or Orphaned. | none | none |
+| `display` _[LocalVolumeDisplay](#localvolumedisplay)_ | Display holds human-readable copies of the figures above for<br />kubectl's columns. Read the numeric fields in scripts. | none | none |
 
 
 ### Provenance
