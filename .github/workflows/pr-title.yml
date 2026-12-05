@@ -5,11 +5,10 @@
 name: pr-title
 
 on:
-  # pull_request_target, not pull_request, so the check also runs on PRs
-  # from forks. This is safe here for one specific reason: the job never
-  # checks out the pull request's code. It reads the title from the event
-  # payload and nothing else. Do not add a checkout step to this file.
-  pull_request_target:
+  # pull_request, not pull_request_target: GitHub blocks the latter on
+  # public repositories by default. A fork's PR still runs this job, with
+  # the read-only token that reading the title needs.
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
