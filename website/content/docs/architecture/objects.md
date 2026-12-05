@@ -174,4 +174,5 @@ does not scan them to recreate lost `LocalVolume` objects.
 kept in step with the allocations inside the pool's `projectIDRange`, so
 `xfs_quota -x -c 'report -p'` is readable. They are a projection: the
 `LocalVolume.status.projectID` field is the source of truth, and lines
-outside the pool's range are left alone.
+outside the pool's range are left alone. Where `/etc` is read-only, as on
+Talos, the agent logs this once and stops writing them; quotas are unaffected.
