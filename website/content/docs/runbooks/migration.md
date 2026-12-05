@@ -16,10 +16,10 @@ the swap. Legacy GC, at the end, is for the volumes you are not migrating.
 mounted with `prjquota`, inside a `LocalVolumePool` on that node. A stock
 local-path-provisioner install writes to `/opt/local-path-provisioner` on the
 root filesystem, usually ext4; those volumes cannot be adopted, only copied.
-`lv-preflight adoptable` (download it from the [release page](https://github.com/uubk/local-volume-csi/releases),
-run it with your kubeconfig) tells you which is which before you touch anything.
-
-You also need to have the provisioner installed.
+Install this driver and create the pool first. Then `lv-preflight adoptable`
+(download it from the [release page](https://github.com/uubk/local-volume-csi/releases),
+run it with your kubeconfig) tells you which volumes are adoptable before you
+change any of them.
 
 ### Step 1: patch `Retain` onto every legacy PV first
 
