@@ -305,7 +305,13 @@ func (r *VolumeReconciler) syncProjection(
 		logger.Error(err, "listing volumes for the xfs_quota projection")
 		return
 	}
-	if err := r.Projection.Sync(pools, volumes.Items, identity.NodeID); err != nil {
+	err := r.Projection.Sync(pools, volumes.Items, identity.NodeID)
+	switch {
+	case errors.Is(err, ErrProjectionReadOnly):
+		logger.Info("not maintaining the xfs_quota projection: its directory is read-only; "+
+			"quotas are unaffected, xfs_quota reports show project IDs instead of volume names",
+			"projects", r.Projection.ProjectsPath, "projid", r.Projection.ProjidPath, "error", err.Error())
+	case err != nil:
 		logger.Error(err, "writing the xfs_quota projection",
 			"projects", r.Projection.ProjectsPath, "projid", r.Projection.ProjidPath)
 	}

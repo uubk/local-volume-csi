@@ -3,14 +3,17 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/uubk/local-volume-csi/api/v1alpha1"
+	"github.com/uubk/local-volume-csi/internal/node/volumefs"
 )
 
 func projectionFixture(t *testing.T) (*ProjectionSyncer, string, string) {
@@ -122,5 +125,55 @@ func TestProjectionSyncerPassesTheManagedRanges(t *testing.T) {
 	}
 	if !strings.Contains(got, "1000:/pool/pvc-current") {
 		t.Fatalf("/etc/projects = %q, want it to contain our current allocation", got)
+	}
+}
+
+// On Talos /etc is read-only. The first failure must be reported as
+// ErrProjectionReadOnly so the caller logs it once, and later syncs must not
+// write again.
+func TestProjectionSyncerStopsAfterReadOnlyFilesystem(t *testing.T) {
+	syncer, projects, projid := projectionFixture(t)
+	writes := 0
+	syncer.write = func(string, string, []volumefs.ProjectIDRange, []volumefs.ProjectEntry) error {
+		writes++
+		return &os.PathError{Op: "open", Path: projects + ".tmp1", Err: syscall.EROFS}
+	}
+	volumes := []v1alpha1.LocalVolume{projectionVolume("pvc-a", "worker-07", "/pool/pvc-a", 1000, false)}
+
+	err := syncer.Sync(nil, volumes, "worker-07")
+	if !errors.Is(err, ErrProjectionReadOnly) || !errors.Is(err, syscall.EROFS) {
+		t.Fatalf("first Sync = %v, want ErrProjectionReadOnly wrapping EROFS", err)
+	}
+	for range 3 {
+		if err := syncer.Sync(nil, volumes, "worker-07"); err != nil {
+			t.Fatalf("Sync after EROFS = %v, want nil", err)
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("writes = %d, want 1: the syncer must stop once it knows the directory is read-only", writes)
+	}
+	for _, path := range []string{projects, projid} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s exists after a read-only failure", path)
+		}
+	}
+}
+
+// Any other failure may be transient and must not switch the projection off.
+func TestProjectionSyncerKeepsTryingAfterOtherErrors(t *testing.T) {
+	syncer, _, _ := projectionFixture(t)
+	writes := 0
+	syncer.write = func(string, string, []volumefs.ProjectIDRange, []volumefs.ProjectEntry) error {
+		writes++
+		return syscall.ENOSPC
+	}
+	for range 2 {
+		err := syncer.Sync(nil, nil, "worker-07")
+		if !errors.Is(err, syscall.ENOSPC) || errors.Is(err, ErrProjectionReadOnly) {
+			t.Fatalf("Sync = %v, want ENOSPC and not ErrProjectionReadOnly", err)
+		}
+	}
+	if writes != 2 {
+		t.Fatalf("writes = %d, want 2", writes)
 	}
 }

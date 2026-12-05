@@ -3,11 +3,19 @@
 package agent
 
 import (
+	"errors"
+	"fmt"
 	"sync"
+	"syscall"
 
 	"github.com/uubk/local-volume-csi/api/v1alpha1"
 	"github.com/uubk/local-volume-csi/internal/node/volumefs"
 )
+
+// ErrProjectionReadOnly is returned by the first Sync that finds the files'
+// directory on a read-only filesystem, as /etc is on Talos. Later calls skip
+// the write and return nil: quota enforcement does not depend on the files.
+var ErrProjectionReadOnly = errors.New("the xfs_quota projection files are on a read-only filesystem")
 
 // ProjectionSyncer maintains /etc/projects and /etc/projid so xfs_quota
 // reports read as volume names rather than bare numbers while someone is
@@ -16,7 +24,11 @@ type ProjectionSyncer struct {
 	ProjectsPath string
 	ProjidPath   string
 
-	mu sync.Mutex
+	// write replaces volumefs.SyncProjectFiles in tests.
+	write func(projectsPath, projidPath string, managed []volumefs.ProjectIDRange, entries []volumefs.ProjectEntry) error
+
+	mu       sync.Mutex
+	readOnly bool
 }
 
 // Sync rewrites the managed portion of both files from the current set of
@@ -26,6 +38,9 @@ func (s *ProjectionSyncer) Sync(
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.readOnly {
+		return nil
+	}
 
 	entries := make([]volumefs.ProjectEntry, 0, len(volumes))
 	for _, volume := range volumes {
@@ -46,5 +61,14 @@ func (s *ProjectionSyncer) Sync(
 		})
 	}
 
-	return volumefs.SyncProjectFiles(s.ProjectsPath, s.ProjidPath, managedRanges(pools), entries)
+	write := s.write
+	if write == nil {
+		write = volumefs.SyncProjectFiles
+	}
+	err := write(s.ProjectsPath, s.ProjidPath, managedRanges(pools), entries)
+	if errors.Is(err, syscall.EROFS) {
+		s.readOnly = true
+		return fmt.Errorf("%w: %w", ErrProjectionReadOnly, err)
+	}
+	return err
 }
