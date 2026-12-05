@@ -90,7 +90,7 @@ stateDiagram-v2
 
 | Type | Meaning |
 |---|---|
-| `Ready` | False when the node cannot serve volumes. The reason names the fault and the message the remedy: `NotXFS`, `QuotaAccountingDisabled` (remount with `prjquota`), `QuotaEnforcementDisabled` (`xfs_quota -x -c 'enable -p'`, no remount), `PoolPathMissing` (the directory does not exist on that node, usually because its filesystem is not mounted), `PoolPathNotADirectory`, `PoolPathInsecureMode` (must be `0700 root:root`, chmod after mounting), `DuplicateNodeIdentity` (two Nodes carry the same identity value), `NodeIdentityUnresolved` (the Node lacks the `nodeIdentityKey` label), `ConflictingNodeIdentityKey` (two pools on this node use different keys). One bad pool fails the whole node. |
+| `Ready` | False when the node cannot serve volumes. The reason names the fault and the message the remedy: `NotXFS`, `QuotaAccountingDisabled` (remount with `prjquota`), `QuotaEnforcementDisabled` (`xfs_quota -x -c 'enable -p'`, no remount), `PoolPathMissing` (the directory does not exist and its parent is not the mount point of an XFS filesystem with project quotas, usually because the filesystem is not mounted), `PoolRootLost` (the directory existed on this node before, or volumes are assigned under it, so the agent does not recreate it), `PoolPathNotADirectory`, `PoolPathInsecureMode` (must be `0700 root:root`, chmod after mounting), `DuplicateNodeIdentity` (two Nodes carry the same identity value), `NodeIdentityUnresolved` (the Node lacks the `nodeIdentityKey` label), `ConflictingNodeIdentityKey` (two pools on this node use different keys). One bad pool fails the whole node. |
 | `InodeCapacityOversubscribed` | The sum of volume inode limits exceeds the configured warning percentage of what the filesystem can hold (`inodesMax`, default 100%). A warning; nothing is refused. |
 | `CapacityCritical` | Some pool is at or above `highWaterPercent` on blocks or inodes. Level-triggered; the taint carries the hysteresis. |
 
@@ -153,7 +153,7 @@ so aggregate with `max()`, never `sum()`.
 ### On disk
 
 ```
-/var/lib/local-volume/              pool root, 0700 root:root, never created by the driver
+/var/lib/local-volume/default/      pool root, 0700 root:root
 ├── .meta/
 │   ├── pvc-3f2c1b9e-....json       descriptor, one per volume
 │   └── pvc-8a41ff02-....json

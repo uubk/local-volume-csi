@@ -310,9 +310,12 @@ spec:
               path:
                 description: |-
                   Path is the absolute path of the pool root on every selected node. It
-                  must already exist, be a directory on an XFS filesystem mounted with
-                  project quotas, and be mode 0700 owned by root; the node agent never
-                  creates or chmods it. It need not be a mount point. Immutable.
+                  must be a directory on an XFS filesystem mounted with project quota
+                  accounting and enforcement, mode 0700 owned by root. When it is
+                  missing, the node agent creates it if its parent directory is the
+                  mount point of such a filesystem and the node has never had this root
+                  before (see LocalVolumeNode status.poolRoots); otherwise create it
+                  yourself. The agent never chmods an existing root. Immutable.
                 type: string
                 x-kubernetes-validations:
                 - message: path is immutable

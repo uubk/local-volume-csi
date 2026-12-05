@@ -76,11 +76,16 @@ const (
 	// no remount. Never collapse this into the reason above.
 	ReasonQuotaEnforcementDisabled = quota.ReasonQuotaEnforcementDisabled
 
-	// ReasonPoolPathMissing: the path does not exist. The agent never
-	// creates it — the usual cause is that the intended filesystem failed
-	// to mount, and creating the directory would silently place the pool
-	// on the root filesystem.
+	// ReasonPoolPathMissing: the path does not exist and the agent did not
+	// create it, because its parent is not the mount point of an XFS
+	// filesystem with project quotas. The usual cause is that the intended
+	// filesystem failed to mount.
 	ReasonPoolPathMissing = quota.ReasonPoolPathMissing
+
+	// ReasonPoolRootLost: the path does not exist, but this node has had it
+	// before or has volumes assigned under it. The agent does not recreate
+	// it: an empty root would hide a wrong disk or lost data.
+	ReasonPoolRootLost = "PoolRootLost"
 
 	ReasonPoolPathNotADirectory = quota.ReasonPoolPathNotADirectory
 
@@ -119,6 +124,13 @@ type IdentityError struct {
 
 func (e *IdentityError) Error() string { return e.Message }
 
+// PoolRootLostError reports a pool root the agent refused to recreate.
+type PoolRootLostError struct {
+	Message string
+}
+
+func (e *PoolRootLostError) Error() string { return e.Message }
+
 // ReasonForError maps a fault onto the Ready reason an operator will read.
 func ReasonForError(err error) string {
 	if err == nil {
@@ -128,6 +140,11 @@ func ReasonForError(err error) string {
 	var identityErr *IdentityError
 	if errors.As(err, &identityErr) {
 		return identityErr.Reason
+	}
+
+	var lostErr *PoolRootLostError
+	if errors.As(err, &lostErr) {
+		return ReasonPoolRootLost
 	}
 
 	if reason := quota.ReasonFor(err); reason != "" {

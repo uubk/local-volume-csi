@@ -91,6 +91,9 @@ func TestEnvtestReconcileWritesAcceptedStatus(t *testing.T) {
 	if cond := meta.FindStatusCondition(lvn.Status.Conditions, ConditionReady); cond == nil || cond.Status != metav1.ConditionTrue {
 		t.Errorf("Ready condition = %+v, want True", cond)
 	}
+	if len(lvn.Status.PoolRoots) != 1 || lvn.Status.PoolRoots[0].Path != "/opt/env-pool-1" {
+		t.Errorf("poolRoots = %+v, want /opt/env-pool-1 recorded", lvn.Status.PoolRoots)
+	}
 
 	owners := lvn.GetOwnerReferences()
 	if len(owners) != 1 || owners[0].Kind != "Node" || owners[0].UID == "" {

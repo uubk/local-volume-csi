@@ -9,39 +9,44 @@ A `LocalVolumePool` names a directory that volumes are created in, on every
 node that hosts it. Nothing happens until a Pool exists: a PVC stays `Pending`
 with `PoolNotFound`.
 
-### Prepare the directory
+### Prepare the filesystem
 
-On each storage node, use a dedicated XFS filesystem if possible. For an
-already formatted device that is **not mounted**, run the following as root,
-substituting its device path for `/dev/DEVICE`. Use an empty mount point.
+On each storage node, mount a dedicated XFS filesystem with project quotas.
+For an already formatted device that is **not mounted**, run the following as
+root, substituting its device path for `/dev/DEVICE`. Use an empty mount point.
 
 ```console
 mkdir -p /var/lib/local-volume
 mount -t xfs -o prjquota /dev/DEVICE /var/lib/local-volume
 ```
 
-If the filesystem is already mounted, do not mount over it. Confirm the
-source and mount options, then check that project quota accounting and
-enforcement are both `ON` before creating the pool directory:
+If the filesystem is already mounted, do not mount over it. Check that project
+quota accounting and enforcement are both `ON`:
 
 ```console
 findmnt --mountpoint /var/lib/local-volume -o SOURCE,FSTYPE,OPTIONS
 xfs_quota -x -c 'state -p' /var/lib/local-volume
-install -d -o root -g root -m 0700 /var/lib/local-volume/default
 ```
 
-Persist the mount and its `prjquota` option in your node's fstab
-so the same filesystem backs the pool after a reboot. Enabling accounting on a
-live filesystem requires an unmount and fresh mount; drain workloads first.
+Persist the mount and its `prjquota` option in your node's fstab or node
+image, so the same filesystem backs the pool after a reboot. Enabling
+accounting on a live filesystem requires an unmount and fresh mount; drain
+workloads first.
 
-- **The pool root must be `0700 root:root`.** Otherwise the node reports
-  `Ready: False` with `PoolPathInsecureMode`. A plain `mkdir -p` gives `0755`.
-- **Use a subdirectory of the mount, not the mount point.** `spec.path` is
-  immutable and pools cannot nest, so a pool on the mount point can never get
-  a [second pool beside it](#several-pools-on-one-filesystem).
-- **The agent never creates the directory.** A node where it is missing
-  reports `PoolPathMissing`; usually the filesystem did not mount. Fix the
-  mount and the next pass picks it up, no restart needed.
+- **Point the pool at a subdirectory of the mount**, such as
+  `/var/lib/local-volume/default`. `spec.path` is immutable and pools cannot
+  nest, so a pool on the mount point can never get a
+  [second pool beside it](#several-pools-on-one-filesystem).
+- **The agent creates the pool directory**, `0700 root:root`, when its parent
+  is the mount point of an XFS filesystem with project quotas. Anywhere else,
+  create it yourself with `install -d -o root -g root -m 0700 PATH`; the node
+  reports `PoolPathMissing` until it exists. A directory you create with plain
+  `mkdir -p` is `0755` and reports `PoolPathInsecureMode`.
+- **The agent creates each directory once per node.** If it later goes
+  missing, usually because the wrong disk is mounted, the node reports
+  `PoolRootLost` instead of starting an empty pool. Fix the mount, or, if the
+  disk was replaced on purpose, delete the node's `LocalVolumeNode` to let the
+  agent create it again.
 
 ### Create the pool
 
@@ -143,9 +148,8 @@ One filesystem can carry more than one pool, and that can be used to
 a pool's size and then add a separate one. The layout is multiple
 directories under one mount - nesting is not allowed.
 
-Example: with the filesystem mounted at `/var/lib/local-volume`,
-`mkdir -m 0700` one directory per pool as root and then apply the pools. On
-a 1 TiB disk:
+Example: with the filesystem mounted at `/var/lib/local-volume`, apply one
+pool per directory; the agent creates the directories. On a 1 TiB disk:
 
 ```yaml
 apiVersion: localvolume.k8s.maxf.dev/v1alpha1
