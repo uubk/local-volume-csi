@@ -1,48 +1,70 @@
 # local-volume-csi
 
-A CSI driver for node-local volumes backed by XFS project quotas.
-It can [adopt eligible local-path-provisioner volumes](https://localvolume.k8s.maxf.dev/docs/runbooks/migration/) without copying their data.
+A CSI driver for node-local K8S persistent volumes with enforced size limits.
 
-> **Status: alpha.** The API group is `v1alpha1`. Expect breaking changes.
+> **Status: alpha.** Expect breaking changes - though I know that you use this to manage data so there should always be
+> migrations
 
-Documentation, including the architecture, the API reference and the
-operator runbooks, is at https://localvolume.k8s.maxf.dev/docs/.
+## Why do I need this?
 
-## Prerequisites
+If you run small Kubernetes clusters, you've probably run into this issue: There is no cloud controller that
+conveniently attaches disks to your nodes, but you still need to store your data somewhere. Rook (CEPH) is an option,
+but for small clusters that is a bit too heavy.
+Alternatively, even in larger clusters, sometimes you need high-IOPS storage on local NVMe SSDs.
+In those cases, you'd normally use a node-local provisioner such as `local-path-provisioner`. 
+That works in that it allocates storage, but most unfortunately, it never enforces any kind of quota, so the first
+misbehaving service will cause an outage.
 
-- Kubernetes 1.27 or newer.
-- On storage nodes: Linux 5.14 or newer (`quotactl_fd`), XFS project quota support, and an XFS filesystem mounted with `prjquota`. Prefer a dedicated filesystem; see [Exhaustion handling](#exhaustion-handling).
+local-volume-csi instead handles it differently: This project uses XFS project quotas to limit each PV to actually
+consume at most its size and a pool to allocate at most its capacity to PVs (with optional overcommit being available for
+dev environments). Because it runs as a CSI plugin, consumed and available space is also properly reported to kubelet
+which both fixes your monitoring and fixes allocation issues you might have experienced with `local-path-provisioner`.
+Furthermore, it has configurable exhaustion handling - you get to choose if, when and how workloads are evicted when
+your disk fills up.
 
-## Features
-- Per-volume byte and inode usage reported to kubelet
-- Byte and inode quota enforcement, with configurable overcommit for bytes only
-- Capacity-aware scheduling
-- Optional node taints when pool usage crosses a threshold
+Finally, on the off chance that you have already set up the `local-path-provisioner` on a dedicated XFS volume, there
+is an [in-place migration](https://localvolume.k8s.maxf.dev/docs/runbooks/migration/) - which has some extra requirements,
+but `lv-preflight adoptable` can check this for you.
 
-## Exhaustion handling
-Evicting a Pod does not free the data in its persistent volume. If a pool
-fills, the driver reports the condition and can taint the node to stop new
-Pods (`NoSchedule`) or evict Pods that do not tolerate the taint (`NoExecute`).
-Neither action reclaims space. See the [exhaustion runbook](https://localvolume.k8s.maxf.dev/docs/runbooks/exhaustion/) for recovery.
+Note: All data stays local on a node (as the name implies) - that means volumes are fixed in place and cannot be moved
+to a different node after creation.
 
-## Custom resources
+## Does it work for you?
 
-| Kind | Purpose |
-|---|---|
-| `LocalVolume` | One provisioned volume: its pool, node, size and lifecycle phase. The thing behind every PV. |
-| `LocalVolumePool` | A directory on an XFS filesystem that volumes are carved out of |
-| `LocalVolumeNode` | Per-node state: the pools it hosts, its capacity, and its conditions. |
+You need Kubernetes 1.27 or newer, and storage nodes running Linux 5.14 or
+newer with an XFS filesystem mounted with `prjquota`.
 
-All three are in the group `localvolume.k8s.maxf.dev` (and as a neat little trick, `https://localvolume.k8s.maxf.dev/<Resource name>` is a valid URL that points you towards its doc)
+To check a cluster, download `lv-preflight` from the
+[releases](https://github.com/uubk/local-volume-csi/releases) and run:
 
-## Installing
+```console
+lv-preflight check --pool-path /var/lib/local-volume/default
+```
 
-Start with the [install guide](https://localvolume.k8s.maxf.dev/docs/install/)
-to prepare storage nodes and check for an existing `local-path` StorageClass.
-Install using [Helm](https://localvolume.k8s.maxf.dev/docs/install/helm/) or
-[kustomize](https://localvolume.k8s.maxf.dev/docs/install/kustomize/).
-Create the first pool after the controller is ready, then use the guide's
-disposable PVC and Pod to verify a write through the mount.
+It reports each node's kernel and quota state, suggests a pool directory with
+the command to prepare it, and exits non-zero if something blocks installation.
+See the [install guide](https://localvolume.k8s.maxf.dev/docs/install/#before-you-install)
+for the full list of requirements.
+
+## Install
+
+[Prepare the pool directory](https://localvolume.k8s.maxf.dev/docs/configuration/pools/#prepare-the-directory)
+on each storage node, then install the driver and add the pool once it is ready:
+
+```console
+helm install local-volume-csi oci://ghcr.io/uubk/charts/local-volume-csi -n kube-system --set crds.install=true --wait
+helm upgrade local-volume-csi oci://ghcr.io/uubk/charts/local-volume-csi -n kube-system --reuse-values --set pool.enabled=true,pool.path=/var/lib/local-volume/default --wait
+```
+
+The chart ships a StorageClass named `local-path`; if one already exists,
+[rename or omit it](https://localvolume.k8s.maxf.dev/docs/configuration/storage-classes/).
+For pinned versions, values files, kustomize and verifying the first volume,
+see the full [install guide](https://localvolume.k8s.maxf.dev/docs/install/).
+
+## Documentation
+
+The architecture, API reference and runbooks are at
+https://localvolume.k8s.maxf.dev/docs/.
 
 ## Hacking
 
