@@ -20,6 +20,11 @@ updates:
           - "k8s.io/*"
           - "sigs.k8s.io/controller-runtime"
           - "sigs.k8s.io/controller-tools"
+      # Everything else in one weekly PR. A dependency joins the first group
+      # it matches, so this must stay after `kubernetes`.
+      go-modules:
+        patterns:
+          - "*"
 
   - package-ecosystem: github-actions
     directory: /
@@ -27,3 +32,7 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore(deps)
+    groups:
+      github-actions:
+        patterns:
+          - "*"
