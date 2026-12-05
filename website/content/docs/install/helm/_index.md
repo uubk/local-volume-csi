@@ -25,7 +25,7 @@ helm install local-volume-csi oci://ghcr.io/uubk/charts/local-volume-csi \
   --version <version> --namespace kube-system --values values.yaml --wait
 ```
 
-After [preparing the directory](/docs/configuration/pools/#prepare-the-directory)
+After [preparing the filesystem](/docs/configuration/pools/#prepare-the-filesystem)
 on each selected node, add the following to `values.yaml`:
 
 ```yaml

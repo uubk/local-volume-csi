@@ -83,6 +83,14 @@ type PoolStatus struct {
 	VolumeCount int32 `json:"volumeCount,omitempty"`
 }
 
+// PoolRootRecord notes that a pool root existed and was usable on this node.
+type PoolRootRecord struct {
+	// Path is the pool root's path on the host.
+	Path string `json:"path"`
+	// FirstSeenAt is when the agent first found this root usable.
+	FirstSeenAt metav1.Time `json:"firstSeenAt"`
+}
+
 // LocalVolumeNodeStatus is one node's observed capacity, written by that
 // node's agent about once a minute. The top-level fields roll the pools up,
 // counting pools on the same filesystem once, so kubectl get can print them;
@@ -134,6 +142,17 @@ type LocalVolumeNodeStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Pools []PoolStatus `json:"pools,omitempty"`
+
+	// PoolRoots lists every pool root path this node has had in a usable
+	// state. The agent creates a missing pool root only when its path is not
+	// listed here, so a root that existed and then disappeared, because the
+	// wrong disk is mounted or the directory was removed, is reported as
+	// PoolRootLost instead of being recreated empty. Entries are never
+	// removed by the agent; deleting this LocalVolumeNode clears them.
+	// +optional
+	// +listType=map
+	// +listMapKey=path
+	PoolRoots []PoolRootRecord `json:"poolRoots,omitempty"`
 
 	// Conditions carries three types. Ready is False when the node cannot
 	// serve volumes, with a reason naming the fault and the remedy in

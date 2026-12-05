@@ -20,6 +20,10 @@ func NewPoolFilesystem() (PoolFilesystem, error) {
 	return realFilesystem{}, nil
 }
 
+func (realFilesystem) CreateRoot(path string) error {
+	return quota.CreatePoolRoot(path)
+}
+
 func (realFilesystem) Inspect(path string) (*PoolFacts, error) {
 	// CheckUsable is the hard gate: not XFS, no accounting, or no
 	// enforcement all fail here with the sentinel and the remedy attached.

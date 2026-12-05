@@ -36,4 +36,9 @@ type PoolFilesystem interface {
 	// the path cannot back volumes. The error wraps one of the quota
 	// package's sentinels, which conditions.go maps onto Ready reasons.
 	Inspect(path string) (*PoolFacts, error)
+
+	// CreateRoot creates a missing pool root when its parent is the mount
+	// point of a filesystem that can back a pool. A refusal wraps
+	// quota.ErrPathMissing; an existing path is not an error.
+	CreateRoot(path string) error
 }

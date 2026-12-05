@@ -77,21 +77,30 @@ func Probe(path string) (*Status, error) {
 	// whole function only reads, so a failing Close here cannot lose data.
 	defer func() { _ = f.Close() }()
 
+	st.AccountingEnabled, st.EnforcementEnabled, err = projectQuotaState(int(f.Fd()))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	return st, nil
+}
+
+// projectQuotaState reports whether project quota accounting and enforcement
+// are on for the filesystem fd is on.
+func projectQuotaState(fd int) (accounting, enforcement bool, err error) {
 	var qs fsQuotaStat
-	switch err := quotactlFd(int(f.Fd()), qcmd(qXGetQStat, prjQuota), 0, unsafe.Pointer(&qs)); {
+	switch err := quotactlFd(fd, qcmd(qXGetQStat, prjQuota), 0, unsafe.Pointer(&qs)); {
 	case err == nil:
-		st.AccountingEnabled = qs.Flags&xfsQuotaPDQAcct != 0
-		st.EnforcementEnabled = qs.Flags&xfsQuotaPDQEnfd != 0
+		return qs.Flags&xfsQuotaPDQAcct != 0, qs.Flags&xfsQuotaPDQEnfd != 0, nil
 	case errors.Is(err, unix.ENOSYS):
 		// XFS returns ENOSYS from Q_XGETQSTAT, not zeroed flags, when
 		// project quota was never turned on for this mount at all — i.e.
 		// mounted with neither prjquota nor pqnoenforce, ever (`mount`
 		// reports this as "noquota").
+		return false, false, nil
 	default:
-		return nil, fmt.Errorf("quotactl_fd(Q_XGETQSTAT) on %s: %w", path, err)
+		return false, false, fmt.Errorf("quotactl_fd(Q_XGETQSTAT): %w", err)
 	}
-
-	return st, nil
 }
 
 // CheckUsable returns nil only when the filesystem can both account and

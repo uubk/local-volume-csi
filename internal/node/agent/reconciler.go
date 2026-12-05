@@ -127,7 +127,17 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, _ reconcile.Request) (re
 		return reconcile.Result{}, err
 	}
 
-	status, extra, fault, err := r.observe(ctx, &node)
+	// The pool root records decide whether a missing root may be created,
+	// so read them uncached: a stale copy that lacks a record would let the
+	// agent recreate a root it has already seen.
+	var previous v1alpha1.LocalVolumeNode
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: r.NodeName}, &previous); client.IgnoreNotFound(err) != nil {
+		err = fmt.Errorf("reading LocalVolumeNode %q: %w", r.NodeName, err)
+		r.setReady(err)
+		return reconcile.Result{}, err
+	}
+
+	status, extra, fault, err := r.observe(ctx, &node, previous.Status.PoolRoots)
 	if err != nil {
 		// A genuine API or programming failure, as distinct from a
 		// configuration fault we are reporting. Let the controller back
@@ -151,7 +161,7 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, _ reconcile.Request) (re
 }
 
 // observe builds the desired status.
-func (r *NodeReconciler) observe(ctx context.Context, node *corev1.Node) (
+func (r *NodeReconciler) observe(ctx context.Context, node *corev1.Node, roots []v1alpha1.PoolRootRecord) (
 	status v1alpha1.LocalVolumeNodeStatus, conditions []metav1.Condition, fault error, err error,
 ) {
 	var poolList v1alpha1.LocalVolumePoolList
@@ -219,9 +229,13 @@ func (r *NodeReconciler) observe(ctx context.Context, node *corev1.Node) (
 	// Inspect every pool. The first fault fails the node, but every pool
 	// is still inspected and reported so an operator sees the whole
 	// picture rather than one fault at a time.
+	now := metav1.Now()
 	poolStatuses := make([]v1alpha1.PoolStatus, 0, len(selected))
 	for _, pool := range selected {
-		facts, inspectErr := r.FS.Inspect(r.hostPath(pool.Spec.Path))
+		facts, inspectErr := r.inspectOrCreate(ctx, pool, roots, mine)
+		if inspectErr == nil {
+			roots = addRoot(roots, pool.Spec.Path, now)
+		}
 		if inspectErr != nil {
 			facts = nil
 			if fault == nil {
@@ -234,7 +248,8 @@ func (r *NodeReconciler) observe(ctx context.Context, node *corev1.Node) (
 	status = Rollup(poolStatuses)
 	status.NodeID = identity.NodeID
 	status.Pools = poolStatuses
-	status.ObservedAt = metav1.Now()
+	status.PoolRoots = roots
+	status.ObservedAt = now
 
 	return status, []metav1.Condition{inodeCapacityCondition(selected, poolStatuses), capacityCriticalCondition(selected, poolStatuses)}, fault, nil
 }
@@ -321,6 +336,10 @@ func (r *NodeReconciler) publish(
 	// empty would reset it on every resync and destroy the only record of
 	// when the node actually broke.
 	desired.Conditions = lvn.Status.Conditions
+
+	// Pool root records are only ever added. The fault paths in observe
+	// publish none of their own, so merging keeps what is already there.
+	desired.PoolRoots = mergeRoots(lvn.Status.PoolRoots, desired.PoolRoots)
 
 	condition := metav1.Condition{
 		Type:    ConditionReady,

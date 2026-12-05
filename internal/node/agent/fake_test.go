@@ -23,6 +23,11 @@ type fakeResult struct {
 // this package that is not about real syscalls uses it.
 type fakeFilesystem struct {
 	results map[string]fakeResult
+
+	// created is what Inspect returns for a path after CreateRoot on it.
+	created     map[string]fakeResult
+	createErr   error
+	createCalls []string
 }
 
 func (f *fakeFilesystem) Inspect(path string) (*PoolFacts, error) {
@@ -288,4 +293,17 @@ func (f *fakeVolumeFilesystem) stampTreeCalls() []stampCall {
 	out := make([]stampCall, len(f.stampCalls))
 	copy(out, f.stampCalls)
 	return out
+}
+
+// CreateRoot records the call and, unless createErr is set, installs the
+// result configured in created[path] so the next Inspect sees the new root.
+func (f *fakeFilesystem) CreateRoot(path string) error {
+	f.createCalls = append(f.createCalls, path)
+	if f.createErr != nil {
+		return f.createErr
+	}
+	if result, ok := f.created[path]; ok {
+		f.results[path] = result
+	}
+	return nil
 }

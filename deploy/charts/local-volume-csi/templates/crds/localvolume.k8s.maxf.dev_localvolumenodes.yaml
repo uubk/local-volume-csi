@@ -188,6 +188,34 @@ spec:
                   usable or not.
                 format: int32
                 type: integer
+              poolRoots:
+                description: |-
+                  PoolRoots lists every pool root path this node has had in a usable
+                  state. The agent creates a missing pool root only when its path is not
+                  listed here, so a root that existed and then disappeared, because the
+                  wrong disk is mounted or the directory was removed, is reported as
+                  PoolRootLost instead of being recreated empty. Entries are never
+                  removed by the agent; deleting this LocalVolumeNode clears them.
+                items:
+                  description: PoolRootRecord notes that a pool root existed and was
+                    usable on this node.
+                  properties:
+                    firstSeenAt:
+                      description: FirstSeenAt is when the agent first found this
+                        root usable.
+                      format: date-time
+                      type: string
+                    path:
+                      description: Path is the pool root's path on the host.
+                      type: string
+                  required:
+                  - firstSeenAt
+                  - path
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - path
+                x-kubernetes-list-type: map
               pools:
                 description: |-
                   Pools is the per-pool breakdown, one entry per pool that selects this
