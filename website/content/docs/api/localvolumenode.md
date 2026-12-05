@@ -27,6 +27,26 @@ garbage-collected with it.
 | `status` _[LocalVolumeNodeStatus](#localvolumenodestatus)_ | Status is written by the node agent. | none | none |
 
 
+### LocalVolumeNodeDisplay
+
+
+
+LocalVolumeNodeDisplay is written by the node agent with the totals.
+Percentages are shares of capacityBytes, rounded down.
+
+
+
+_Appears in:_
+- [LocalVolumeNodeStatus](#localvolumenodestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `capacity` _string_ | Capacity is capacityBytes, such as "400Gi". | none | none |
+| `allocated` _string_ | Allocated is allocatedBytes and its share of capacity. | none | none |
+| `used` _string_ | Used is usedBytes and its share of capacity. | none | none |
+| `available` _string_ | Available is allocatableBytes. | none | none |
+
+
 ### LocalVolumeNodeStatus
 
 
@@ -56,6 +76,7 @@ _Appears in:_
 | `pools` _[PoolStatus](#poolstatus) array_ | Pools is the per-pool breakdown, one entry per pool that selects this<br />node. | none | none |
 | `poolRoots` _[PoolRootRecord](#poolrootrecord) array_ | PoolRoots lists every pool root path this node has had in a usable<br />state. The agent creates a missing pool root only when its path is not<br />listed here, so a root that existed and then disappeared, because the<br />wrong disk is mounted or the directory was removed, is reported as<br />PoolRootLost instead of being recreated empty. Entries are never<br />removed by the agent; deleting this LocalVolumeNode clears them. | none | none |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.27/#condition-v1-meta) array_ | Conditions carries three types. Ready is False when the node cannot<br />serve volumes, with a reason naming the fault and the remedy in<br />its message. InodeCapacityOversubscribed is True when the sum of inode<br />limits exceeds what the filesystem can hold. CapacityCritical is True<br />while any pool is at or above its highWaterPercent on blocks or inodes. | none | none |
+| `display` _[LocalVolumeNodeDisplay](#localvolumenodedisplay)_ | Display holds human-readable copies of the totals above for<br />kubectl's columns. Read the numeric fields in scripts. | none | none |
 
 
 ### PoolRootRecord

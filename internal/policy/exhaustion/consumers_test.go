@@ -158,11 +158,3 @@ func TestReportRender(t *testing.T) {
 		t.Errorf("Render() = %q, want the claim's embedded newline replaced with a space (\"ns/evil name\")", gotNewline)
 	}
 }
-
-func TestHumanBytes(t *testing.T) {
-	for n, want := range map[int64]string{0: "0", 1023: "1023", 1 << 10: "1Ki", 3 << 20: "3Mi", 250 << 20: "250Mi", 7700 << 20: "7.5Gi", 400 << 30: "400Gi", 2 << 40: "2Ti"} {
-		if got := HumanBytes(n); got != want {
-			t.Errorf("HumanBytes(%d) = %q, want %q", n, got, want)
-		}
-	}
-}

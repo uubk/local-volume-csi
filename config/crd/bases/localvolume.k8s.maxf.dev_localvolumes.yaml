@@ -24,18 +24,15 @@ spec:
     - jsonPath: .spec.poolName
       name: Pool
       type: string
-    - format: int64
-      jsonPath: .spec.requestedBytes
-      name: Requested
-      type: integer
-    - format: int64
-      jsonPath: .status.usedBytes
+    - jsonPath: .status.display.size
+      name: Size
+      type: string
+    - jsonPath: .status.display.used
       name: Used
-      type: integer
-    - format: int64
-      jsonPath: .status.inodesUsed
+      type: string
+    - jsonPath: .status.display.inodes
       name: Inodes
-      type: integer
+      type: string
     - jsonPath: .spec.quotaMode
       name: Mode
       type: string
@@ -48,6 +45,16 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - format: int64
+      jsonPath: .spec.requestedBytes
+      name: Requested-Bytes
+      priority: 1
+      type: integer
+    - format: int64
+      jsonPath: .status.usedBytes
+      name: Used-Bytes
+      priority: 1
+      type: integer
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -562,6 +569,24 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              display:
+                description: |-
+                  Display holds human-readable copies of the figures above for
+                  kubectl's columns. Read the numeric fields in scripts.
+                properties:
+                  inodes:
+                    description: Inodes is inodesUsed and its share of inodeLimit,
+                      such as "32 (0%)".
+                    type: string
+                  size:
+                    description: Size is spec.requestedBytes, such as "2Gi".
+                    type: string
+                  used:
+                    description: |-
+                      Used is usedBytes and its share of requestedBytes, such as
+                      "74.1Mi (3%)". Above 100% only in quotaMode Account.
+                    type: string
+                type: object
               exceedsBlockLimit:
                 description: ExceedsBlockLimit is usedBytes > requestedBytes, in every
                   quota mode.

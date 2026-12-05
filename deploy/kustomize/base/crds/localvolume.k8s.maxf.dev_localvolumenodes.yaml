@@ -21,22 +21,18 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Status
       type: string
-    - format: int64
-      jsonPath: .status.capacityBytes
+    - jsonPath: .status.display.capacity
       name: Capacity
-      type: integer
-    - format: int64
-      jsonPath: .status.allocatedBytes
+      type: string
+    - jsonPath: .status.display.allocated
       name: Allocated
-      type: integer
-    - format: int64
-      jsonPath: .status.usedBytes
+      type: string
+    - jsonPath: .status.display.used
       name: Used
-      type: integer
-    - format: int64
-      jsonPath: .status.allocatableBytes
+      type: string
+    - jsonPath: .status.display.available
       name: Available
-      type: integer
+      type: string
     - jsonPath: .status.volumeCount
       name: Volumes
       type: integer
@@ -158,6 +154,24 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              display:
+                description: |-
+                  Display holds human-readable copies of the totals above for
+                  kubectl's columns. Read the numeric fields in scripts.
+                properties:
+                  allocated:
+                    description: Allocated is allocatedBytes and its share of capacity.
+                    type: string
+                  available:
+                    description: Available is allocatableBytes.
+                    type: string
+                  capacity:
+                    description: Capacity is capacityBytes, such as "400Gi".
+                    type: string
+                  used:
+                    description: Used is usedBytes and its share of capacity.
+                    type: string
+                type: object
               inodesAllocated:
                 description: |-
                   InodesAllocated is the sum of every volume's inode rating on this

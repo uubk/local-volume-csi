@@ -364,6 +364,26 @@ type LocalVolumeStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// Display holds human-readable copies of the figures above for
+	// kubectl's columns. Read the numeric fields in scripts.
+	// +optional
+	Display *LocalVolumeDisplay `json:"display,omitempty"`
+}
+
+// LocalVolumeDisplay is written by the node agent alongside the usage it
+// measures. Percentages are rounded down.
+type LocalVolumeDisplay struct {
+	// Size is spec.requestedBytes, such as "2Gi".
+	// +optional
+	Size string `json:"size,omitempty"`
+	// Used is usedBytes and its share of requestedBytes, such as
+	// "74.1Mi (3%)". Above 100% only in quotaMode Account.
+	// +optional
+	Used string `json:"used,omitempty"`
+	// Inodes is inodesUsed and its share of inodeLimit, such as "32 (0%)".
+	// +optional
+	Inodes string `json:"inodes,omitempty"`
 }
 
 // The Minimum=0 marker on ProjectID is required: without it a negative status
@@ -383,13 +403,15 @@ type LocalVolumeStatus struct {
 // +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.spec.nodeID`
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.poolName`
-// +kubebuilder:printcolumn:name="Requested",type=integer,format=int64,JSONPath=`.spec.requestedBytes`
-// +kubebuilder:printcolumn:name="Used",type=integer,format=int64,JSONPath=`.status.usedBytes`
-// +kubebuilder:printcolumn:name="Inodes",type=integer,format=int64,JSONPath=`.status.inodesUsed`
+// +kubebuilder:printcolumn:name="Size",type=string,JSONPath=`.status.display.size`
+// +kubebuilder:printcolumn:name="Used",type=string,JSONPath=`.status.display.used`
+// +kubebuilder:printcolumn:name="Inodes",type=string,JSONPath=`.status.display.inodes`
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.quotaMode`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Exceeds",type=boolean,JSONPath=`.status.exceedsRequest`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Requested-Bytes",type=integer,format=int64,JSONPath=`.spec.requestedBytes`,priority=1
+// +kubebuilder:printcolumn:name="Used-Bytes",type=integer,format=int64,JSONPath=`.status.usedBytes`,priority=1
 
 // LocalVolume is one directory on one node with an XFS project quota. It
 // exists for as long as the data does, whether or not a

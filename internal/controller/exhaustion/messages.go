@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/uubk/local-volume-csi/api/v1alpha1"
+	"github.com/uubk/local-volume-csi/internal/policy/display"
 	policy "github.com/uubk/local-volume-csi/internal/policy/exhaustion"
 )
 
@@ -21,8 +22,8 @@ func volumeMessage(lv *v1alpha1.LocalVolume, node, axis string, percent, level i
 		used = fmt.Sprintf("%d inodes used", lv.Status.InodesUsed)
 		rating = fmt.Sprintf("%d", lv.Status.InodeLimit)
 	default:
-		used = policy.HumanBytes(lv.Status.UsedBytes) + " used"
-		rating = policy.HumanBytes(lv.Spec.RequestedBytes)
+		used = display.Bytes(lv.Status.UsedBytes) + " used"
+		rating = display.Bytes(lv.Spec.RequestedBytes)
 	}
 	noun := "limit"
 	tail := "quotaMode Enforce — writes fail with ENOSPC at 100%"
@@ -45,8 +46,8 @@ func poolMessage(node string, v policy.PoolVerdict, status v1alpha1.PoolStatus, 
 	case policy.AxisInodes:
 		figures = fmt.Sprintf("%d of %d inodes used, %d free", status.InodesTotal-status.InodesFree, status.InodesTotal, status.InodesFree)
 	default:
-		figures = fmt.Sprintf("%s of %s used, %s free", policy.HumanBytes(status.TotalBytes-status.FilesystemAvailBytes),
-			policy.HumanBytes(status.TotalBytes), policy.HumanBytes(status.FilesystemAvailBytes))
+		figures = fmt.Sprintf("%s of %s used, %s free", display.Bytes(status.TotalBytes-status.FilesystemAvailBytes),
+			display.Bytes(status.TotalBytes), display.Bytes(status.FilesystemAvailBytes))
 	}
 	return fmt.Sprintf("pool %s at %d%% (%s) on %s: %s (threshold %d); %s",
 		v.Name, percent, axis, node, figures, level, report.Render())

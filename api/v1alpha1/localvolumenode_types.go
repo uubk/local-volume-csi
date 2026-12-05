@@ -163,6 +163,28 @@ type LocalVolumeNodeStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// Display holds human-readable copies of the totals above for
+	// kubectl's columns. Read the numeric fields in scripts.
+	// +optional
+	Display *LocalVolumeNodeDisplay `json:"display,omitempty"`
+}
+
+// LocalVolumeNodeDisplay is written by the node agent with the totals.
+// Percentages are shares of capacityBytes, rounded down.
+type LocalVolumeNodeDisplay struct {
+	// Capacity is capacityBytes, such as "400Gi".
+	// +optional
+	Capacity string `json:"capacity,omitempty"`
+	// Allocated is allocatedBytes and its share of capacity.
+	// +optional
+	Allocated string `json:"allocated,omitempty"`
+	// Used is usedBytes and its share of capacity.
+	// +optional
+	Used string `json:"used,omitempty"`
+	// Available is allocatableBytes.
+	// +optional
+	Available string `json:"available,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -175,10 +197,10 @@ type LocalVolumeNodeStatus struct {
 // what buys that back, and test/deploy asserts it over the rendered output.
 // +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
 // +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
-// +kubebuilder:printcolumn:name="Capacity",type=integer,format=int64,JSONPath=`.status.capacityBytes`
-// +kubebuilder:printcolumn:name="Allocated",type=integer,format=int64,JSONPath=`.status.allocatedBytes`
-// +kubebuilder:printcolumn:name="Used",type=integer,format=int64,JSONPath=`.status.usedBytes`
-// +kubebuilder:printcolumn:name="Available",type=integer,format=int64,JSONPath=`.status.allocatableBytes`
+// +kubebuilder:printcolumn:name="Capacity",type=string,JSONPath=`.status.display.capacity`
+// +kubebuilder:printcolumn:name="Allocated",type=string,JSONPath=`.status.display.allocated`
+// +kubebuilder:printcolumn:name="Used",type=string,JSONPath=`.status.display.used`
+// +kubebuilder:printcolumn:name="Available",type=string,JSONPath=`.status.display.available`
 // +kubebuilder:printcolumn:name="Volumes",type=integer,JSONPath=`.status.volumeCount`
 // +kubebuilder:printcolumn:name="Pools",type=integer,JSONPath=`.status.poolCount`
 // +kubebuilder:printcolumn:name="Inodes",type=integer,format=int64,JSONPath=`.status.inodesAllocated`,priority=1

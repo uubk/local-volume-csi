@@ -618,3 +618,28 @@ func TestTheDefaultInodeRatioDoesNotDependOnHowFullThePoolIs(t *testing.T) {
 		t.Errorf("inodesMax = %d, inodesTotal = %d, want 40000000 and 2000", after.InodesMax, after.InodesTotal)
 	}
 }
+
+// The display strings feed kubectl's columns, so they must agree with the
+// numeric totals they are derived from.
+func TestRollupFillsDisplay(t *testing.T) {
+	got := Rollup([]v1alpha1.PoolStatus{{
+		Name: "a", FilesystemID: "0x801",
+		TotalBytes: 400 << 30, FilesystemAvailBytes: 376 << 30, PoolLimitBytes: 400 << 30,
+		AllocatedBytes: 343 << 30, UsedBytes: 16 << 30, AllocatableBytes: 57 << 30,
+	}})
+	want := v1alpha1.LocalVolumeNodeDisplay{
+		Capacity: "400Gi", Allocated: "343Gi (85%)", Used: "16Gi (4%)", Available: "57Gi",
+	}
+	if got.Display == nil || *got.Display != want {
+		t.Errorf("display = %+v, want %+v", got.Display, want)
+	}
+}
+
+func TestApplyUsageFillsDisplay(t *testing.T) {
+	volume := &v1alpha1.LocalVolume{Spec: v1alpha1.LocalVolumeSpec{RequestedBytes: 2 << 30}}
+	applyUsage(volume, 524288, &VolumeUsage{BlockBytes: 77746176, InodeCount: 32})
+	want := v1alpha1.LocalVolumeDisplay{Size: "2Gi", Used: "74.1Mi (3%)", Inodes: "32 (0%)"}
+	if volume.Status.Display == nil || *volume.Status.Display != want {
+		t.Errorf("display = %+v, want %+v", volume.Status.Display, want)
+	}
+}

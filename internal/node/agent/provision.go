@@ -18,6 +18,7 @@ import (
 	"github.com/uubk/local-volume-csi/api/v1alpha1"
 	"github.com/uubk/local-volume-csi/internal/linux/quota"
 	"github.com/uubk/local-volume-csi/internal/node/volumefs"
+	"github.com/uubk/local-volume-csi/internal/policy/display"
 	"github.com/uubk/local-volume-csi/internal/policy/enforcement"
 )
 
@@ -466,6 +467,12 @@ func applyUsage(volume *v1alpha1.LocalVolume, inodeLimit int64, usage *VolumeUsa
 	volume.Status.ExceedsBlockLimit = volume.Status.UsedBytes > volume.Spec.RequestedBytes
 	volume.Status.ExceedsInodeLimit = inodeLimit > 0 && volume.Status.InodesUsed > inodeLimit
 	volume.Status.ExceedsRequest = volume.Status.ExceedsBlockLimit || volume.Status.ExceedsInodeLimit
+
+	volume.Status.Display = &v1alpha1.LocalVolumeDisplay{
+		Size:   display.Bytes(volume.Spec.RequestedBytes),
+		Used:   display.BytesOf(volume.Status.UsedBytes, volume.Spec.RequestedBytes),
+		Inodes: display.CountOf(volume.Status.InodesUsed, inodeLimit),
+	}
 }
 
 // syncDescriptor writes the.meta descriptor, but only when its content would
