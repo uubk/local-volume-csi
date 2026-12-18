@@ -11,6 +11,8 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore(deps)
+    assignees:
+      - uubk
     groups:
       # Kubernetes libraries move in lockstep: k8s.io/api, client-go,
       # apimachinery and controller-runtime released separately would
@@ -32,6 +34,8 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore(deps)
+    assignees:
+      - uubk
     groups:
       github-actions:
         patterns:
