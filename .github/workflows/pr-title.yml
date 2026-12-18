@@ -51,7 +51,10 @@ jobs:
           requireScope: false
           # Reject a capitalised subject, so the changelog reads
           # consistently. `{subject}` is interpolated by the action.
-          subjectPattern: ^(?![A-Z]).+$
+          # Dependabot always writes "Bump" after its prefix and cannot be
+          # configured otherwise; its `chore(deps)` subjects are hidden from
+          # the changelog, so that one word is allowed.
+          subjectPattern: ^(?![A-Z]).+$|^Bump .+$
           subjectPatternError: |
             The subject "{subject}" must start with a lowercase letter.
             The title becomes the commit subject and the changelog entry.
